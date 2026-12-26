@@ -10,7 +10,7 @@ Open `index.html` in a browser on Mac or Windows. There is nothing to install an
 
 ## Where it stands
 
-This is step 1 of 4, the first playable night: a new map each game with mountains and rivers, zombies from any open side, one turret, one ground drone, wood, metal and electricity.
+This is step 1 of 4, the first playable night: a new map each game with mountains and rivers, zombies from any open side, one turret, one ground drone, wood, metal, and electricity that generators make and power lines carry.
 
 Next: 2. the full economy (crops, greenhouses, forges), 3. flying drones and more towers and zombies, 4. balance and release.
 

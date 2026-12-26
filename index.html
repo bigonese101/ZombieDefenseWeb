@@ -88,20 +88,21 @@ const Sim = (() => {
   const START = { wood: 120, metal: 140 };
 
   // ---- Balance tables -------------------------------------------------------
-  // power: electricity made. draw: electricity used. reach: how far a machine works.
+  // power: electricity made. draw: electricity used. grid: how far a source or pole supplies buildings. reach: how far a machine works.
   const B = {
-    home:      { name: 'Home', size: 2, hp: 1200, range: 4.2, dmg: 9, rate: 1, power: 6, desc: 'Your family lives here. If it falls, the game is over. Its own panels make 6 power.' },
-    road:      { name: 'Power road', cost: { metal: 1 }, size: 1, desc: 'Carries electricity from your home, and drones move faster on it. Drag to lay a stretch.' },
-    logger:    { name: 'Timber machine', cost: { wood: 20, metal: 20 }, size: 1, hp: 150, draw: 2, reach: 2, desc: 'Cuts wood by itself. More trees in reach, more wood.' },
+    home:      { name: 'Home', size: 2, hp: 1200, range: 4.2, dmg: 9, rate: 1, power: 6, grid: 6.5, desc: 'Your family lives here. If it falls, the game is over. Its own panels make 6 power for whatever is close by.' },
+    road:      { name: 'Road', cost: { metal: 1 }, size: 1, desc: 'Rovers drive almost twice as fast on it, and pick it when it gets them there sooner. Drag to lay a stretch.' },
+    logger:    { name: 'Timber machine', cost: { metal: 30 }, size: 1, hp: 150, draw: 2, reach: 2, desc: 'Cuts wood by itself. More trees in reach, more wood.' },
     miner:     { name: 'Mining rig', cost: { wood: 30, metal: 15 }, size: 1, hp: 180, draw: 3, reach: 2, desc: 'Digs metal by itself. Place it beside orange-veined ore. More ore in reach, more metal.' },
-    generator: { name: 'Generator', cost: { wood: 30, metal: 30 }, size: 1, hp: 160, power: 8, burn: .12, desc: 'Makes 8 power by burning a little wood. Lose it and your machines, turrets and drones go short.' },
+    generator: { name: 'Generator', cost: { wood: 30, metal: 30 }, size: 1, hp: 160, power: 8, burn: .12, grid: 4.5, desc: 'Makes 8 power for everything within 4 tiles by burning a little wood. Lose it and whatever it feeds goes short.' },
+    pole:      { name: 'Power line', cost: { metal: 3 }, size: 1, hp: 90, grid: 3.2, desc: 'Carries power a long way. Each pole joins others up to 7 tiles off and feeds everything within 3. Drag to run a line.' },
     turret:    { name: 'Sentry turret', cost: { wood: 10, metal: 45 }, size: 1, hp: 260, draw: 2, range: 4.8, dmg: 9, rate: .6, desc: 'Fires on its own at any zombie in range.' },
     bay:       { name: 'Drone bay', cost: { wood: 50, metal: 60 }, size: 2, hp: 320, draw: 2, desc: 'Builds rovers, ground drones that you command.' },
-    fence:     { name: 'Barrier', cost: { metal: 4 }, size: 1, hp: 360, desc: 'Blocks everyone. Zombies go around it or tear through it. Drag to lay a line.' },
-    gate:      { name: 'Gate', cost: { wood: 8, metal: 8 }, size: 1, hp: 420, desc: 'Lets drones and electricity through, and keeps zombies out until they break it. Place it on a barrier or a road.' },
+    fence:     { name: 'Barrier', cost: { metal: 4 }, size: 1, hp: 360, desc: 'Blocks everyone. Zombies go around it or tear through it. Drag to run a fence.' },
+    gate:      { name: 'Gate', cost: { wood: 8, metal: 8 }, size: 1, hp: 420, desc: 'Lets drones through, and keeps zombies out until they break it. Place it on a barrier or a road.' },
   };
-  const BUILD = ['road', 'logger', 'miner', 'generator', 'turret', 'bay', 'fence', 'gate'];
-  const BARS = ['fence', 'gate'], MAX_LEVEL = 4;
+  const BUILD = ['road', 'logger', 'miner', 'generator', 'pole', 'turret', 'bay', 'fence', 'gate'];
+  const BARS = ['fence', 'gate'], MAX_LEVEL = 4, SPAN = 7, ROAD_SPEED = 1.8; // SPAN: longest wire between two poles, in tiles
   const U = {
     rover: { name: 'Rover', cost: { metal: 35 }, draw: 1, hp: 120, dmg: 8, rate: .7, range: 2.7, speed: 2, train: 7 },
   };
@@ -214,7 +215,7 @@ const Sim = (() => {
   }
   // Rebuild the parts that are not saved
   function wake(S) {
-    Object.defineProperty(S, 'x', { value: { events: [], occ: [], map: new Map(), linked: [], edges: [], field: null, near: null, eco: null }, enumerable: false, writable: true, configurable: true });
+    Object.defineProperty(S, 'x', { value: { events: [], occ: [], map: new Map(), cover: [], wires: [], grids: 0, edges: [], field: null, near: null, eco: null }, enumerable: false, writable: true, configurable: true });
     refresh(S); return S;
   }
   const save = S => JSON.stringify(S);
@@ -233,18 +234,33 @@ const Sim = (() => {
   }
   const maxHp = b => B[b.type].hp * (1 + (b.level - 1) * .4);
   const drawOf = b => (B[b.type].draw || 0) + b.level - 1;
-  const roadside = (S, x, y, s) => ring(x, y, s).some(k => S.x.linked[k] || byId(S, S.x.occ[k])?.type === 'home');
+  // Electricity. The home, generators and poles each supply the tiles around them. Areas that touch share their power,
+  // and wires join poles to each other and to a source. X.cover: the grid of each tile, or -1. X.wires: pairs to draw.
+  function wire(S) {
+    const X = S.x, nodes = S.b.filter(b => B[b.type].grid), up = nodes.map((_, i) => i), top = i => up[i] === i ? i : up[i] = top(up[i]);
+    const at = nodes.map(mid), owner = new Array(N * N).fill(-1); X.wires = [];
+    const cover = i => {
+      const r = B[nodes[i].type].grid, [cx, cy] = at[i], R = Math.ceil(r);
+      for (let y = Math.floor(cy - R); y <= cy + R; y++) for (let x = Math.floor(cx - R); x <= cx + R; x++) if (inside(x, y) && hyp(x + .5 - cx, y + .5 - cy) <= r) { const k = I(x, y); if (owner[k] < 0) owner[k] = i; else up[top(i)] = top(owner[k]); }
+    };
+    nodes.forEach((n, i) => { if (n.type !== 'pole') cover(i); });
+    const spans = []; for (let i = 0; i < nodes.length; i++) for (let j = 0; j < i; j++) if (nodes[i].type === 'pole' || nodes[j].type === 'pole') { const d = hyp(at[i][0] - at[j][0], at[i][1] - at[j][1]); if (d <= SPAN) spans.push([d, i, j]); }
+    for (const [, i, j] of spans.sort((a, b) => a[0] - b[0])) if (top(i) !== top(j)) { up[top(i)] = top(j); X.wires.push([nodes[i], nodes[j]]); }
+    nodes.forEach((n, i) => { if (n.type === 'pole') cover(i); });
+    // A building that stands in two areas joins them
+    const cells = b => footprint(b.x, b.y, B[b.type].size).map(k => owner[k]).filter(o => o >= 0);
+    for (const b of S.b) { const o = cells(b); for (const q of o) up[top(q)] = top(o[0]); }
+    const ids = [...new Set(nodes.map((_, i) => top(i)))]; X.grids = ids.length;
+    X.cover = owner.map(o => o < 0 ? -1 : ids.indexOf(top(o)));
+    for (const b of S.b) { const o = cells(b); b.grid = o.length ? ids.indexOf(top(o[0])) : -1; }
+  }
+  const gridsAt = (S, x, y, s) => [...new Set(footprint(x, y, s).map(k => S.x.cover[k]).filter(g => g >= 0))];
   function refresh(S) {
     const X = S.x, home = homeOf(S); X.occ = new Array(N * N).fill(0); X.map = new Map();
     for (const b of S.b) { X.map.set(b.id, b); for (const k of footprint(b.x, b.y, B[b.type].size)) X.occ[k] = b.id; }
-    X.linked = new Array(N * N).fill(false); if (!home) return;
-    // Electricity runs along roads, bridges and gates that join up with the home
-    const wire = k => S.road[k] || S.tiles[k] === BRIDGE || byId(S, X.occ[k])?.type === 'gate';
-    const open = ring(home.x, home.y, 2).filter(wire); open.forEach(k => X.linked[k] = true);
-    while (open.length) { const k = open.pop(), x = k % N, y = k / N | 0; for (const [dx, dy] of D4) if (inside(x + dx, y + dy)) { const n = I(x + dx, y + dy); if (!X.linked[n] && wire(n)) { X.linked[n] = true; open.push(n); } } }
-    for (const b of S.b) b.linked = b.type === 'home' || BARS.includes(b.type) || roadside(S, b.x, b.y, B[b.type].size);
+    wire(S); if (!home) return;
     // Zombie routes: open ground is cheap, buildings and barriers can be broken at a price
-    const cost = k => { const t = S.tiles[k]; if (solid(t)) return Infinity; const o = X.occ[k]; if (o) return { fence: 15, gate: 13 }[byId(S, o).type] || 11; return t === TREE ? 1.6 : S.road[k] ? .8 : 1; };
+    const cost = k => { const t = S.tiles[k]; if (solid(t)) return Infinity; const o = X.occ[k]; if (o) return { fence: 15, gate: 13 }[byId(S, o).type] || 11; return t === TREE ? 1.6 : 1; };
     X.field = spread(footprint(home.x, home.y, 2), cost);
     const property = S.b.filter(b => !BARS.includes(b.type)).flatMap(b => footprint(b.x, b.y, B[b.type].size));
     X.near = spread(property, cost);
@@ -253,7 +269,8 @@ const Sim = (() => {
   const canPay = (S, c) => Object.entries(c).every(([k, v]) => S[k] >= v);
   const pay = (S, c) => { for (const k in c) S[k] -= c[k]; };
   const missing = (S, c) => 'Not enough ' + Object.keys(c).filter(k => S[k] < c[k]).join(' or ');
-  const spare = S => S.x.eco.power - S.x.eco.draw;
+  // Free power in one grid, or in the grid with most to spare (what a new drone would charge from)
+  const spare = (S, grid) => grid === undefined ? Math.max(0, ...S.x.eco.grids.map(g => g.power - g.draw)) : grid < 0 ? 0 : S.x.eco.grids[grid].power - S.x.eco.grids[grid].draw;
   const NO_POWER = 'Not enough electricity. Build a generator';
   // Returns '' when a spot is fine, otherwise the reason in words
   function canPlace(S, type, x, y, free) {
@@ -271,7 +288,7 @@ const Sim = (() => {
     if (type === 'logger' && !inReach(S, x, y, 2, TREE)) return 'Needs trees within 2 tiles';
     if (type === 'miner' && !inReach(S, x, y, 2, ORE)) return 'Needs ore within 2 tiles';
     if (!free && !canPay(S, d.cost)) return missing(S, d.cost);
-    if (!free && d.draw && spare(S) < d.draw) return NO_POWER;
+    const gs = gridsAt(S, x, y, s); if (!free && d.draw && gs.length && gs.reduce((a, g) => a + spare(S, g), 0) < d.draw) return NO_POWER; // out of reach of any power it can still be built, and waits
     return '';
   }
   function inReach(S, x, y, r, t) { let n = 0; for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (inside(x + i, y + j) && S.tiles[I(x + i, y + j)] === t && !S.x.occ[I(x + i, y + j)]) n++; return n; }
@@ -299,38 +316,43 @@ const Sim = (() => {
     for (const k in B.turret.cost) c[k] = Math.round(B.turret.cost[k] * m / 5) * 5; return c;
   };
   function upgrade(S, b) {
-    const c = upgradeCost(b); if (!c) return 'Already at its best'; if (!canPay(S, c)) return missing(S, c); if (spare(S) < 1) return NO_POWER;
+    const c = upgradeCost(b); if (!c) return 'Already at its best'; if (!canPay(S, c)) return missing(S, c); if (spare(S, b.grid) < 1) return NO_POWER;
     pay(S, c); const r = b.hp / maxHp(b); b.level++; b.hp = maxHp(b) * r; economy(S, 0); emit(S, 'built', { x: mid(b)[0], y: mid(b)[1] }); return '';
   }
   const turretStats = b => { const d = B.turret, l = b.level - 1; return { range: d.range + l * .45, dmg: d.dmg * (1 + l * .65), rate: d.rate * (1 - l * .08) }; };
 
   // ---- Electricity and resources ---------------------------------------------
-  const ORDER = ['turret', 'rover', 'logger', 'miner', 'bay']; // who is served first when power runs short
+  // Who is served first when power runs short. Timber comes first, because generators burn wood
+  const ORDER = ['logger', 'turret', 'rover', 'miner', 'bay'];
   function economy(S, dt) {
-    let power = B.home.power, draw = 0, burn = 0, wood = .35, metal = .3;
-    for (const b of S.b) if (b.type === 'generator') { b.on = b.linked && S.wood > .5; if (b.on) { power += B.generator.power; burn += B.generator.burn; } }
-    let left = power;
+    let burn = 0, wood = .35, metal = .3; const grids = Array.from({ length: S.x.grids }, () => ({ power: 0, draw: 0 })), logs = new Set(S.b.filter(b => b.type === 'logger').map(b => b.grid));
+    // Out of wood, the home's own firewood still keeps two generators going, those that feed timber machines first
+    const gens = S.b.filter(b => b.type === 'generator').sort((a, b) => logs.has(b.grid) - logs.has(a.grid)); gens.forEach((b, i) => b.on = S.wood > .5 || i < 2);
+    for (const b of S.b) if (b.type === 'home') grids[b.grid].power += B.home.power; else if (b.type === 'generator' && b.on) { grids[b.grid].power += B.generator.power; burn += B.generator.burn; }
+    const left = grids.map(g => g.power), take = (g, n) => { grids[g].draw += n; if (left[g] < n) return false; left[g] -= n; return true; };
+    const charge = () => { let g = 0; left.forEach((v, i) => { if (v > left[g]) g = i; }); return grids.length > 0 && take(g, 1); }; // drones charge from whichever grid has most to spare
     for (const type of ORDER) {
-      if (type === 'rover') for (const u of S.u) { draw++; u.on = left >= 1; if (u.on) left--; }
-      else for (const b of S.b) if (b.type === type) { const need = drawOf(b); draw += need + (b.queue ? b.queue.length : 0); b.on = b.linked && left >= need; if (b.on) left -= need; }
+      if (type === 'rover') { for (const u of S.u) u.on = charge(); for (const b of S.b) if (b.queue) b.queue.forEach(charge); }
+      else for (const b of S.b) if (b.type === type) b.on = b.grid >= 0 && take(b.grid, drawOf(b));
     }
     for (const b of S.b) {
+      if (b.type === 'pole') b.on = grids[b.grid].power > 0;
       if (b.type === 'logger') wood += b.rate = b.on ? Math.min(10, inReach(S, b.x, b.y, 2, TREE)) * .1 : 0;
       if (b.type === 'miner') metal += b.rate = b.on ? Math.min(8, inReach(S, b.x, b.y, 2, ORE)) * .1 : 0;
     }
     wood -= burn; S.wood = Math.max(0, S.wood + wood * dt); S.metal += metal * dt;
-    if (S.x.eco && S.x.eco.power >= S.x.eco.draw && power < draw) emit(S, 'short');
-    S.x.eco = { wood, metal, power, draw };
+    const short = grids.some(g => g.power < g.draw); if (short && S.x.eco && !S.x.eco.short) emit(S, 'short');
+    S.x.eco = { wood, metal, power: grids.reduce((a, g) => a + g.power, 0), draw: grids.reduce((a, g) => a + g.draw, 0), grids, short };
   }
 
   // ---- Drones ---------------------------------------------------------------
   const rover = (S, x, y) => ({ id: S.id++, type: 'rover', x, y, hp: U.rover.hp, cd: 0, px: x, py: y, path: null, tgt: 0, re: 0, dir: 1, mv: 0, on: true });
   function train(S, b, type = 'rover') {
-    const d = U[type]; if (!b.linked) return 'The drone bay needs a road'; if (!b.on) return 'The drone bay has no electricity';
+    const d = U[type]; if (!b.on) return 'The drone bay has no electricity';
     if (b.queue.length >= 5) return 'The queue is full'; if (spare(S) < d.draw) return NO_POWER; if (!canPay(S, d.cost)) return missing(S, d.cost);
     pay(S, d.cost); b.queue.push(type); economy(S, 0); return '';
   }
-  const walkCost = S => k => { const t = S.tiles[k]; if (solid(t)) return Infinity; const o = S.x.occ[k]; if (o && byId(S, o).type !== 'gate') return Infinity; return S.road[k] || t === BRIDGE ? .75 : t === TREE ? 1.6 : 1; };
+  const walkCost = S => k => { const t = S.tiles[k]; if (solid(t)) return Infinity; const o = S.x.occ[k]; if (o && byId(S, o).type !== 'gate') return Infinity; return S.road[k] || t === BRIDGE ? 1 / ROAD_SPEED : t === TREE ? 1.4 : 1; };
   const shut = (S, x, y) => x < 0 || y < 0 || !inside(x | 0, y | 0) || walkCost(S)(I(x | 0, y | 0)) === Infinity;
   // Drones standing where a building went up move to the closest open ground
   function stepAside(S) {
@@ -341,9 +363,10 @@ const Sim = (() => {
     }
   }
   function clearLine(S, x0, y0, x1, y1) { const n = Math.ceil(hyp(x1 - x0, y1 - y0) * 12); for (let i = 1; i <= n; i++) if (shut(S, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n)) return false; return true; }
-  // A* to a point, or as close as one can get. reached says which
+  function lineCost(S, x0, y0, x1, y1) { const cost = walkCost(S), d = hyp(x1 - x0, y1 - y0), n = Math.ceil(d * 4) || 1; let sum = 0; for (let i = 0; i < n; i++) sum += cost(I(x0 + (x1 - x0) * (i + .5) / n | 0, y0 + (y1 - y0) * (i + .5) / n | 0)); return sum / n * d; }
+  // A* to a point by the quickest way, roads included, or as close as one can get. reached says which
   function findPath(S, x0, y0, x1, y1) {
-    if (clearLine(S, x0, y0, x1, y1)) return { path: [[x1, y1]], reached: true };
+    const straight = clearLine(S, x0, y0, x1, y1) ? lineCost(S, x0, y0, x1, y1) : Infinity; if (hyp(x1 - x0, y1 - y0) < 2 && straight < Infinity) return { path: [[x1, y1]], reached: true };
     const clamp = v => Math.min(N - 1, Math.max(0, v | 0)), cost = walkCost(S), start = I(clamp(x0), clamp(y0)), gx = clamp(x1), gy = clamp(y1), goal = I(gx, gy);
     const dist = new Map([[start, 0]]), from = new Map(), h = new Heap(); h.push(0, start);
     let best = start, bh = Infinity;
@@ -353,13 +376,15 @@ const Sim = (() => {
       for (let i = 0; i < 8; i++) {
         const [dx, dy] = D8[i], X = x + dx, Y = y + dy; if (!inside(X, Y)) continue; const n = I(X, Y), c = cost(n); if (c === Infinity) continue;
         if (i > 3 && (cost(I(x, Y)) === Infinity || cost(I(X, y)) === Infinity)) continue;
-        const d = dist.get(k) + c * (i > 3 ? 1.414 : 1); if (d < (dist.get(n) ?? Infinity)) { dist.set(n, d); from.set(n, k); h.push(d + hyp(X - gx, Y - gy) * .75, n); }
+        const d = dist.get(k) + c * (i > 3 ? 1.414 : 1); if (d < (dist.get(n) ?? Infinity)) { dist.set(n, d); from.set(n, k); h.push(d + hyp(X - gx, Y - gy) / ROAD_SPEED, n); }
       }
     }
     const cells = []; for (let k = best; k !== start && k !== undefined; k = from.get(k)) cells.unshift([k % N + .5, (k / N | 0) + .5]);
     const reached = best === goal; if (reached && cells.length) cells[cells.length - 1] = [x1, y1];
-    const path = []; let cx = x0, cy = y0; // straighten
-    for (let i = 0; i < cells.length;) { let j = i; while (j + 1 < cells.length && clearLine(S, cx, cy, ...cells[j + 1])) j++; path.push(cells[j]); [cx, cy] = cells[j]; i = j + 1; }
+    // Straighten, but only where cutting the corner is no slower than following the road
+    const steps = cells.map((c, i) => lineCost(S, ...(i ? cells[i - 1] : [x0, y0]), ...c)); if (reached && straight <= steps.reduce((a, b) => a + b, 0) * 1.02) return { path: [[x1, y1]], reached };
+    const path = []; let cx = x0, cy = y0;
+    for (let i = 0; i < cells.length;) { let j = i, sum = steps[i]; while (j + 1 < cells.length && clearLine(S, cx, cy, ...cells[j + 1]) && lineCost(S, cx, cy, ...cells[j + 1]) <= (sum + steps[j + 1]) * 1.02) sum += steps[++j]; path.push(cells[j]); [cx, cy] = cells[j]; i = j + 1; }
     return { path, reached };
   }
   // Send drones to a spot (they shoot what they meet) or at one zombie. False when something shuts some of them out
@@ -374,7 +399,7 @@ const Sim = (() => {
   const aim = (o, x, y, t) => { const d = hyp(t.x - x, t.y - y) || 1; o.aim = [(t.x - x) / d, (t.y - y) / d]; };
   function walk(S, u, dt, x, y, sp) {
     const d = hyp(x - u.x, y - u.y); if (d < .04) return true;
-    const k = I(u.x | 0, u.y | 0), s = Math.min(d, sp * dt * (S.road[k] ? 1.25 : S.tiles[k] === TREE ? .7 : 1)), nx = u.x + (x - u.x) / d * s, ny = u.y + (y - u.y) / d * s;
+    const k = I(u.x | 0, u.y | 0), s = Math.min(d, sp * dt * (S.road[k] || S.tiles[k] === BRIDGE ? ROAD_SPEED : S.tiles[k] === TREE ? .7 : 1)), nx = u.x + (x - u.x) / d * s, ny = u.y + (y - u.y) / d * s;
     let free = !shut(S, nx, ny) || shut(S, u.x, u.y);
     if (free) { u.x = nx; u.y = ny; }
     else { // caught on a corner: slide along it, or failing that ease back to the middle of the tile
@@ -428,7 +453,7 @@ const Sim = (() => {
     const w = { walker: 4 + n * 3, runner: n > 2 ? (n - 1) * 2 : 0, brute: n > 4 ? Math.floor((n - 2) * .7) : 0 }, all = w.walker + w.runner + w.brute, k = Math.min(1, CROWD / all), out = {};
     for (const t in w) if (w[t]) out[t] = Math.max(1, Math.round(w[t] * k)); return out;
   }
-  const toughness = n => (1 + (n - 1) * .1) * Math.max(1, (n * 5.7) / CROWD);
+  const toughness = n => (1 + (n - 1) * .1 + Math.max(0, n - 8) ** 2 * .012) * Math.max(1, (n * 5.7) / CROWD);
   const frontsFor = n => n < 2 ? 1 : n < 4 ? 2 : n < 7 ? 3 : n < 11 ? 4 : 5;
   const strays = n => n < 3 ? 0 : .15; // share of zombies that wander in from anywhere
   // Tonight's main directions: anywhere on the edge of the map that nature has left open, spread apart
@@ -513,7 +538,7 @@ const Sim = (() => {
   // Cells zombies will walk from a point on the edge to the home, for the route preview
   function route(S, [x, y]) { const out = []; let k = I(x, y); while (k >= 0 && out.length < 300) { out.push([k % N, k / N | 0]); if (byId(S, S.x.occ[k])?.type === 'home') break; k = S.x.field.next[k]; } return out; }
 
-  return { N, GRASS, WATER, ROCK, TREE, BRIDGE, ORE, DT, C, B, BUILD, BARS, MAX_LEVEL, U, E, I, inside, create, save, load, step, place, canPlace, demolish, upgrade, upgradeCost, turretStats, drawOf, spare, train, order, inReach, waveFor, frontsFor, strays, callEarly, earlyBonus, route, maxHp, mid, byId, homeOf, canPay, dayLength, footprint, roadside, face, shut };
+  return { N, GRASS, WATER, ROCK, TREE, BRIDGE, ORE, DT, C, B, BUILD, BARS, MAX_LEVEL, U, E, I, inside, create, save, load, step, place, canPlace, demolish, upgrade, upgradeCost, turretStats, drawOf, spare, train, order, inReach, waveFor, frontsFor, strays, callEarly, earlyBonus, route, maxHp, mid, byId, homeOf, canPay, dayLength, footprint, gridsAt, SPAN, face, shut };
 })();
 if (typeof module !== 'undefined') module.exports = Sim;
 
@@ -555,6 +580,7 @@ const Art = (() => {
   // Slanted hazard stripes along a lit wall
   const hazard = (a, b, z, w, h, n = 5) => { onL(a, b, z, w, h, '#ffc52e'); for (let i = 0; i < n; i++) { const s = w / n, q = a + i * s; poly([P(q, b, z), P(q + s * .5, b, z), P(q + s, b, z + h), P(q + s * .5, b, z + h)], '#262d30'); } };
 
+  const LINKS = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]]; // the ways a fence can join, as seen on screen
   const DRAW = {
     home() {
       shadow(.12, .2, 1.86, 1.84, .5); pad(.04, .04, 1.96, 1.96, '#b9b8a4');
@@ -601,7 +627,17 @@ const Art = (() => {
       drum(.5, .5, .2, 6, h, DARK); for (let i = 1; i < lv; i++) { const [x, y] = P(.5, .5, 6 + i * 4); g.beginPath(); g.ellipse(x, y, 8.8, 4.4, 0, Math.PI, 0, true); g.strokeStyle = ORANGE; g.lineWidth = 2; g.stroke(); }
     },
     turretIcon() { DRAW.turret(1); gun(g, ...P(.5, .5, 17), .8, .45, 1); },
-    fence(v) { shadow(.1, .32, .9, .7, .2); box(.08, .08, .92, .92, 0, 11, '#b4b6aa'); hazard(.08, .92, 2, .84, 4, 6); for (const [a, b] of [[.14, .86], [.5, .86], [.86, .86], [.86, .5], [.86, .14], [.14, .14], [.5, .14], [.14, .5]]) line([P(a, b, 11), P(a, b, 24)], '#5f6d70', 1.8); for (const z of [15, 19, 23]) line([P(.14, .86, z), P(.86, .86, z), P(.86, .14, z), P(.14, .14, z), P(.14, .86, z)], '#c9d3d2', .9); },
+    // v: one bit for each neighbour the fence joins, in the order of LINKS. A lone piece gets a short panel each way
+    fence(v) {
+      const c = [.5, .5], ends = LINKS.filter((_, i) => (v || 5) >> i & 1).map(([x, y]) => [.5 + x / 2, .5 + y / 2]);
+      const span = ([a, b]) => {
+        const q = (t, z) => P(.5 + (a - .5) * t, .5 + (b - .5) * t, z), lit = Math.abs(b - .5) < .01, base = lit ? '#b4b6aa' : '#7e858a', [x0, y0] = P(...c), [x1, y1] = P(a, b); line([[x0 + 5, y0 + 2], [x1 + 5, y1 + 2]], '#14202c38', 5);
+        line([q(0, 2), q(1, 2)], dark(base, .35), 7); line([q(0, 5), q(1, 5)], base, 6); for (let i = 0; i < 4; i += 2) line([q(i / 4 + .06, 5), q(i / 4 + .2, 5)], '#ffc52e', 4);
+        poly([q(0, 8), q(1, 8), q(1, 25), q(0, 25)], '#c9d3d238'); for (let i = 1; i < 5; i++) line([q(i / 5, 8), q(i / 5, 25)], '#93a1a3', .8); for (const z of [13, 19]) line([q(0, z), q(1, z)], '#93a1a3', .8); line([q(0, 25), q(1, 25)], '#dfe6e3', 2);
+      };
+      const back = e => e[0] + e[1] < 1; ends.filter(back).forEach(span); line([P(...c, 0), P(...c, 28)], '#4c585c', 4); line([P(...c, 2), P(...c, 27)], '#8d9a9c', 1.4); oval(...P(...c, 28.5), 2.6, 1.8, ORANGE); ends.filter(e => !back(e)).forEach(span);
+    },
+    pole() { shadow(.42, .42, .58, .58, .5); pad(.32, .32, .68, .68, PADC); line([P(.5, .5, 0), P(.5, .5, 58)], '#6b4f3a', 4); line([P(.5, .5, 2), P(.5, .5, 57)], '#93705a', 1.4); const [x, y] = P(.5, .5, 53); line([[x - 11, y + 2], [x + 11, y - 2]], '#6b4f3a', 3.4); for (const d of [-9, 0, 9]) { oval(x + d, y - 3 - d * .18, 2, 2.6, '#dff3f5'); } box(.44, .5, .58, .62, 30, 40, STEEL); },
     // v 0: traffic passes along b (the barrier runs along a). v 1: the other way round
     gate(v) {
       const f = (a0, b0, a1, b1, ...r) => v ? box(b0, a0, b1, a1, ...r) : box(a0, b0, a1, b1, ...r), q = (a, b, z) => v ? P(b, a, z) : P(a, b, z);
@@ -615,7 +651,7 @@ const Art = (() => {
     },
     rock(v) { const [x, y] = P(.5, .5), h = [38, 50, 30][v]; const L = [[x - 30, y + 2], [x - 17, y - h * .55], [x - 3, y - h], [x + 2, y + 14], [x - 12, y + 10]], R = [[x - 3, y - h], [x + 12, y - h * .66], [x + 30, y + 1], [x + 14, y + 9], [x + 2, y + 14]]; poly(L, '#a9a596'); poly(R, '#6b7078'); poly([[x - 17, y - h * .55], [x - 3, y - h], [x - 7, y - h * .35]], '#cfcabb'); poly([[x - 3, y - h], [x + 12, y - h * .66], [x + 3, y - h * .42]], '#878b91'); if (v === 1) { poly([[x - 10, y - h * .78], [x - 3, y - h], [x + 4, y - h * .84], [x - 1, y - h * .7], [x - 5, y - h * .76]], '#f4f6f2'); } },
     ore(v) { const [x, y] = P(.5, .5), h = [20, 26, 16][v]; oval(x + 6, y + 2, 20, 8, '#14202c38'); poly([[x - 20, y + 1], [x - 13, y - h * .6], [x - 3, y - h], [x + 1, y + 9], [x - 8, y + 6]], '#7d6f69'); poly([[x - 3, y - h], [x + 10, y - h * .7], [x + 19, y - 1], [x + 9, y + 6], [x + 1, y + 9]], '#51494e'); for (const p of [[[-15, -4], [-9, -9], [-7, -3], [-2, -8]], [[4, -h * .55], [8, -6], [13, -7]], [[-6, 3], [-3, -2], [0, 2]]]) { const q = p.map(([a, b]) => [x + a, y + b]); line(q, '#c2541a', 4); line(q, '#ffae5c', 1.8); } },
-    road() { pad(.02, .02, .98, .98, '#3c464a'); line([P(.5, .08), P(.5, .92)], '#ffd23f', 2.6); },
+    road() { pad(.02, .02, .98, .98, '#3c464a'); for (const b of [.1, .58]) line([P(.5, b), P(.5, b + .28)], '#f3f3e4', 2.4); },
   };
   const cache = new Map();
   // Returns {c, ox, oy}: a canvas and where the tile's top corner sits in it
@@ -677,7 +713,7 @@ const Art = (() => {
     }
     return { c, ox: W / 2, oy: 30, w: W, h: H };
   }
-  return { TW, TH, P, sprite, forBuilding, gun, person, ground };
+  return { TW, TH, LINKS, P, sprite, forBuilding, gun, person, ground };
 })();
 
 </script>
@@ -756,10 +792,10 @@ const Art = (() => {
   function how(back) {
     veil(`<div class="sheet"><h2>How to play</h2><dl>
       <dt>Goal</dt><dd>Keep your family’s home standing for as many nights as you can. The nights never stop.</dd>
-      <dt>Power</dt><dd>Machines, turrets and drones all use electricity. It travels along roads from your home, so everything needs a road beside it. Generators make more and burn wood.</dd>
-      <dt>Resources</dt><dd>Timber machines cut wood beside trees. Mining rigs dig metal beside orange-veined ore.</dd>
+      <dt>Power</dt><dd>Machines, turrets and drones all use electricity. Your home and each generator feed whatever stands near them. To carry it further, run power lines. Generators burn wood.</dd>
+      <dt>Resources</dt><dd>Timber machines cut wood beside trees, and cost no wood to build. Mining rigs dig metal beside orange-veined ore.</dd>
       <dt>Defend</dt><dd>Red trails show tonight’s main attacks. From night 3 a few strays also come from anywhere open.</dd>
-      <dt>Drones</dt><dd>Press <kbd>E</kbd> to select them all, or click one, or drag a box. Then click where they should go, or click a zombie.</dd>
+      <dt>Drones</dt><dd>Press <kbd>E</kbd> to select them all, or click one, or drag a box. Then click where they should go, or click a zombie. They drive much faster on roads.</dd>
       <dt>Upgrade</dt><dd>Click a turret, then Upgrade, or press <kbd>U</kbd>.</dd>
       <dt>Look around</dt><dd><kbd>Q</kbd> <kbd>R</kbd> turn the map, <kbd>V</kbd> sees through buildings. WASD, arrow keys or two-finger scroll to move. Mouse wheel, pinch or <kbd>[</kbd> <kbd>]</kbd> to zoom.</dd>
       <dt>Keys</dt><dd><kbd>Space</kbd> pause, <kbd>F</kbd> faster, <kbd>X</kbd> remove, <kbd>H</kbd> go home, <kbd>Esc</kbd> cancel. You can build while paused.</dd></dl>
@@ -785,34 +821,34 @@ const Art = (() => {
   function dock() {
     const d = $('dock'); if (d.children.length) return;
     BUILD.forEach((t, i) => {
-      const b = document.createElement('button'), c = document.createElement('canvas'), big = B[t].size > 1, sp = Art.sprite(t === 'turret' ? 'turretIcon' : t), k = big ? .74 : 1.32; c.width = 120; c.height = 96;
-      c.getContext('2d').drawImage(sp.c, 60 - sp.ox * k, (big ? 42 : 54) - sp.oy * k, sp.w * k, sp.h * k);
+      const b = document.createElement('button'), c = document.createElement('canvas'), big = B[t].size > 1, sp = Art.sprite(t === 'turret' ? 'turretIcon' : t), k = big ? .74 : t === 'pole' ? 1 : 1.32; c.width = 120; c.height = 96;
+      c.getContext('2d').drawImage(sp.c, 60 - sp.ox * k, (big ? 42 : t === 'pole' ? 60 : 54) - sp.oy * k, sp.w * k, sp.h * k);
       b.id = 'b-' + t; b.title = `${B[t].name}: ${costText(B[t].cost)}${B[t].draw ? `, uses ${B[t].draw} power` : ''}`; b.append(c, B[t].name); b.insertAdjacentHTML('beforeend', `<kbd>${i + 1}</kbd>`); b.onclick = () => pickTool(tool === t ? null : t); d.append(b);
     });
     const x = document.createElement('button'); x.id = 'b-x'; x.title = 'Remove a building or road and get part of its cost back'; x.innerHTML = ICON.remove + 'Remove<kbd>X</kbd>'; x.onclick = () => pickTool(tool === 'x' ? null : 'x'); d.append(x);
   }
   function pickTool(t) { tool = t; if (t) { sel = null; picked.clear(); } panels(); cv.focus({ preventScroll: true }); }
-  const has = (t, n = 1) => S.b.filter(b => b.type === t && b.linked).length >= n;
+  const has = (t, n = 1) => S.b.filter(b => b.type === t && b.on).length >= n;
   const GOALS = [
-    ['logger', 'Place a timber machine', 'Beside trees. Join it to your home with power road', () => has('logger')],
-    ['turret', 'Build a sentry turret', 'Beside a road, close to the red trail', () => has('turret')],
+    ['logger', 'Place a timber machine', 'Beside trees, inside the yellow area that has power', () => has('logger')],
+    ['turret', 'Build a sentry turret', 'Close to the red trail, where there is power', () => has('turret')],
     ['army', 'Move your rovers', 'Press E, then click the map', () => S.goals.army],
     ['generator', 'Build a generator', 'More power means more machines', () => has('generator')],
-    ['miner', 'Set up a mining rig', 'Beside the orange-veined ore', () => has('miner')],
+    ['miner', 'Set up a mining rig', 'Beside the orange-veined ore, where there is power', () => has('miner')],
     ['night', 'Survive the first night', 'Zombies stop at nothing but a wall or a bullet', () => S.day > 1],
     ['trained', 'Build a new rover', 'You need a drone bay first', () => S.goals.trained],
   ];
   const shown = new Map(), put = (el, h) => { if (shown.get(el) !== h) { shown.set(el, h); el.innerHTML = h; } };
   function panels() {
-    if (!S || !playing) return; const e = S.x.eco, night = S.phase === 'night', rate = v => `<i>${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(1)}/s</i>`, left = e.power - e.draw;
-    put($('res'), [['wood', S.wood | 0, rate(e.wood), e.wood < 0, 'Wood'], ['metal', S.metal | 0, rate(e.metal), 0, 'Metal'], ['power', `${e.draw}/${e.power}`, `<i>${left < 0 ? `short by ${-left}` : left + ' power free'}</i>`, left < 0, 'Electricity in use, out of what you make']].map(([k, v, r, bad, t]) => `<span class="r${bad ? ' bad' : ''}" title="${t}">${ICON[k]}<b>${v}</b>${r}</span>`).join(''));
+    if (!S || !playing) return; const e = S.x.eco, night = S.phase === 'night', rate = v => `<i>${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(1)}/s</i>`, left = e.power - e.draw, most = Sim.spare(S);
+    put($('res'), [['wood', S.wood | 0, rate(e.wood), e.wood < 0, 'Wood'], ['metal', S.metal | 0, rate(e.metal), 0, 'Metal'], ['power', `${e.draw}/${e.power}`, `<i>${e.short ? 'some places short' : left + ' power free'}</i>`, e.short, 'Electricity in use, out of what you make']].map(([k, v, r, bad, t]) => `<span class="r${bad ? ' bad' : ''}" title="${t}">${ICON[k]}<b>${v}</b>${r}</span>`).join(''));
     document.body.classList.toggle('night', night); const more = S.q.length + S.e.length, t = Math.max(0, Math.ceil(S.timer));
     $('when').textContent = night ? `Night ${S.day}: ${more} left` : `Day ${S.day}: ${t / 60 | 0}:${String(t % 60).padStart(2, '0')}`; $('bar').firstChild.style.width = (night ? more / (S.total || 1) : S.timer / Sim.dayLength(S.day)) * 100 + '%';
     const ok = GOALS.map(a => S.goals[a[0]] ||= a[3]() ? 1 : 0), now = ok.findIndex(x => !x); $('goals').hidden = now < 0; put($('goals').lastElementChild, GOALS.map((a, i) => `<li class="${ok[i] ? 'ok' : i === now ? 'now' : ''}">${a[1]}<small>${a[2]}</small></li>`).join(''));
     const w = Sim.waveFor(S), seen = S.day > 1 ? Sim.waveFor(S, S.day - 1) : {}, k = S.fronts.length; $('wave').firstElementChild.textContent = night ? 'Under attack' : 'Coming tonight';
     put($('wave').children[1], Object.entries(w).map(([k, n]) => `<p><b>${n} ${n > 1 ? E[k].plural : E[k].name}</b>${seen[k] ? '' : `<br><small>${E[k].desc}</small>`}</p>`).join('') + `<p><small>From ${k} direction${k > 1 ? 's' : ''}, marked in red${Sim.strays(S.day) ? ', plus strays from anywhere open' : ''}.</small></p>`);
     $('early').hidden = night; $('early').textContent = `Start the night now, +${Sim.earlyBonus(S)} metal`;
-    for (const t of BUILD) { const b = $('b-' + t); b.setAttribute('aria-pressed', tool === t); b.classList.toggle('poor', !Sim.canPay(S, B[t].cost) || (B[t].draw || 0) > Math.max(0, left)); } $('b-x').setAttribute('aria-pressed', tool === 'x');
+    for (const t of BUILD) { const b = $('b-' + t); b.setAttribute('aria-pressed', tool === t); b.classList.toggle('poor', !Sim.canPay(S, B[t].cost) || (B[t].draw || 0) > most); } $('b-x').setAttribute('aria-pressed', tool === 'x');
     $('army').hidden = !S.u.length || !!tool; put($('all'), `Select all ${S.u.length} rover${S.u.length > 1 ? 's' : ''} <kbd>E</kbd>`); $('all').setAttribute('aria-pressed', picked.size > 0 && picked.size === S.u.length);
     info();
   }
@@ -823,10 +859,11 @@ const Art = (() => {
     else if (tool) { const d = B[tool]; h = `<h2>${d.name}</h2><p class="cost">${costText(d.cost)}${d.draw ? `, uses ${d.draw} power` : ''}</p><p>${d.desc}</p>`; }
     else if (sel) {
       const b = sel, d = B[b.type], m = Sim.maxHp(b), up = Sim.upgradeCost(b); h = `<h2>${d.name}${b.type === 'turret' ? `, level ${b.level} of ${Sim.MAX_LEVEL}` : ''}</h2><div class="hp"><div style="width:${Math.round(b.hp / m * 100)}%"></div></div>`;
-      if (!b.linked) h += '<p class="warn">No road joins this to your home, so it has no electricity.</p>'; else if (b.type === 'generator' && !b.on) h += '<p class="warn">Out of wood, so it has stopped.</p>'; else if (d.draw && !b.on) h += '<p class="warn">Not enough electricity. Build a generator.</p>';
-      if (b.type === 'home') h += '<p>Your family of four lives here. If it falls, the game is over.</p><p>Makes 6 power, and shoots at zombies close by.</p>'; if (b.type === 'generator') h += '<p>Makes 8 power. Burns 0.12 wood a second.</p>'; if (b.type === 'logger' || b.type === 'miner') h += `<p>Brings in ${(b.rate || 0).toFixed(1)} ${b.type === 'logger' ? 'wood' : 'metal'} a second.</p>`; if (BARS.includes(b.type)) h += `<p>${d.desc}</p>`;
+      if (b.grid < 0) { if (d.draw) h += '<p class="warn">Nothing here brings electricity. Build a generator close by, or run a power line to it.</p>'; } else if (b.type === 'generator' && !b.on) h += '<p class="warn">Out of wood, so it has stopped. Build a timber machine: it costs no wood.</p>'; else if (d.draw && !b.on) h += '<p class="warn">Not enough electricity. Build a generator.</p>';
+      if (b.type === 'home') h += '<p>Your family of four lives here. If it falls, the game is over.</p><p>Makes 6 power for what is close by, and shoots at zombies close by.</p>'; if (b.type === 'generator') h += '<p>Makes 8 power for everything within 4 tiles. Burns 0.12 wood a second.</p>'; if (b.type === 'pole') h += `<p>${b.on ? 'Live.' : 'Not joined to a generator or your home yet.'} Joins poles up to ${Sim.SPAN} tiles off and feeds what is within 3.</p>`; if (b.type === 'logger' || b.type === 'miner') h += `<p>Brings in ${(b.rate || 0).toFixed(1)} ${b.type === 'logger' ? 'wood' : 'metal'} a second.</p>`; if (BARS.includes(b.type)) h += `<p>${d.desc}</p>`;
       if (b.type === 'turret') { const s = Sim.turretStats(b); h += `<p>${Math.round(s.dmg)} damage every ${s.rate.toFixed(2)}s, reach ${s.range.toFixed(1)}. Uses ${Sim.drawOf(b)} power.</p>`; if (up) { const q = Sim.turretStats({ level: b.level + 1 }); h += `<p>Next level: ${Math.round(q.dmg)} damage, reach ${q.range.toFixed(1)}, 1 more power.</p>`; } }
-      h += '<div class="row">'; if (b.type === 'bay') h += act('train', 'Build a rover', costText(U.rover.cost) + ', 1 power', false, true); if (up) h += act('up', `Upgrade to level ${b.level + 1}`, costText(up), !Sim.canPay(S, up) || Sim.spare(S) < 1, true); if (b.type !== 'home') h += act('raze', 'Remove'); h += '</div>';
+      if (b.grid >= 0 && !BARS.includes(b.type)) { const g = S.x.eco.grids[b.grid]; h += `<p>Power in this area: ${g.draw} used of ${g.power}.</p>`; }
+      h += '<div class="row">'; if (b.type === 'bay') h += act('train', 'Build a rover', costText(U.rover.cost) + ', 1 power', false, true); if (up) h += act('up', `Upgrade to level ${b.level + 1}`, costText(up), !Sim.canPay(S, up) || Sim.spare(S, b.grid) < 1, true); if (b.type !== 'home') h += act('raze', 'Remove'); h += '</div>';
       if (b.type === 'bay') h += `<p style="margin-top:8px">${b.queue.length ? `Building ${b.queue.length} (next in ${Math.max(0, Math.ceil(U.rover.train - b.prog))}s)` : 'Right-click the map to set where new rovers gather.'}</p>`;
     } else if (picked.size) {
       const us = S.u.filter(u => picked.has(u.id)); h = `<h2>${us.length} rover${us.length > 1 ? 's' : ''} selected</h2><div class="hp"><div style="width:${Math.round(us.reduce((a, u) => a + u.hp, 0) / us.length / U.rover.hp * 100)}%"></div></div>${us.some(u => !u.on) ? '<p class="warn">Short of electricity, so they fire at half speed.</p>' : ''}<p><b>Click the map</b> to send them there, or click a zombie to attack it.</p><div class="row">${act('home', 'Back to the house')}${act('drop', 'Done')}</div>`;
@@ -846,20 +883,30 @@ const Art = (() => {
   const clampCam = () => { cam.x = Math.max(-N * TW * .85, Math.min(N * TW * .85, cam.x)); cam.y = Math.max(40, Math.min(N * TH * 2 - 40, cam.y)); };
   const anchor = (t, wx, wy) => { const s = t && t !== 'x' ? B[t].size : 1; return [Math.floor(wx - (s - 1) / 2), Math.floor(wy - (s - 1) / 2)]; };
   const unitAt = (list, sx, sy, r) => { let best = null, q = r; for (const u of list) { const [x, y] = toScreen(u.x, u.y, 9), d = Math.hypot(x - sx, y - sy) / cam.z; if (d < q) { q = d; best = u; } } return best; };
-  const TALL = { home: 56, bay: 34, turret: 42, miner: 50, logger: 30, generator: 32, fence: 22, gate: 28 };
+  const TALL = { home: 56, bay: 34, turret: 42, miner: 50, logger: 30, pole: 54, generator: 32, fence: 22, gate: 28 };
   function buildingAt(sx, sy, peek) { // click on what is seen: test the drawn height, nearest first. Clicking again picks what stands behind
     const hits = S.b.filter(b => { const s = B[b.type].size, [x, y] = toScreen(b.x + s / 2, b.y + s / 2), dx = Math.abs(sx - x) / cam.z, dy = (sy - y) / cam.z; return dx < s * TW * .9 && dy < s * TH * (1 - dx / (s * TW)) && dy > -TALL[b.type] - s * TH * (1 - dx / (s * TW)) * .5; }).sort((a, b) => depth(b) - depth(a));
     return hits[peek ? 0 : (hits.indexOf(sel) + 1) % hits.length] || null;
   }
   function useTool(x, y, again) {
     const hadRoad = tool === 'fence' && Sim.inside(x, y) && S.road[I(x, y)], why = tool === 'x' ? Sim.demolish(S, x, y) : Sim.place(S, tool, x, y);
-    if (why) { if (!again) refuse(why); } else { dirty = true; if (tool === 'x') sfx('razed'); if (hadRoad) say('That barrier cuts a road and its power. Put a gate (8) there to let both through'); } panels();
+    if (why) { if (!again) refuse(why); } else { dirty = true; if (tool === 'x') sfx('razed'); if (hadRoad) say(`That barrier blocks a road. Put a gate (${BUILD.indexOf('gate') + 1}) there to let rovers through`); } panels();
   }
   function muster() { tool = sel = null; picked = new Set(S.u.map(u => u.id)); if (!S.u.length) refuse('No drones left. Build a drone bay'); panels(); cv.focus({ preventScroll: true }); }
   function command(sx, sy) {
     const foe = unitAt(S.e, sx, sy, 20), [x, y] = foe ? [foe.x, foe.y] : toWorld(sx, sy); if (x < 0 || y < 0 || !Sim.inside(x | 0, y | 0)) return;
     if (picked.size) { S.goals.army = 1; if (!Sim.order(S, [...picked], x, y, foe ? foe.id : 0)) say('Something is in the way. They’ll get as close as they can'); rings.push({ x, y, t: 0, c: foe ? '#ff5b3a' : '#f3f3e4' }); sfx('order'); }
     else if (sel?.type === 'bay') { sel.rally = [x, y]; rings.push({ x, y, t: 0, c: '#ffd23f' }); sfx('order'); }
+  }
+  // Dragging a power line: walk along with the pointer and drop a pole at the last good tile before the wire would be too long
+  function runLine(x, y) {
+    let [cx, cy] = drag.cur || [drag.x, drag.y];
+    while (cx !== x || cy !== y) {
+      if (Math.abs(x - cx) > Math.abs(y - cy)) cx += Math.sign(x - cx); else cy += Math.sign(y - cy);
+      if (Math.hypot(cx - drag.x, cy - drag.y) > Sim.SPAN && drag.ok) { const [a, b] = drag.ok; useTool(a, b, true); drag.x = a; drag.y = b; drag.ok = null; }
+      if (Math.hypot(cx - drag.x, cy - drag.y) <= Sim.SPAN && !Sim.canPlace(S, 'pole', cx, cy)) drag.ok = [cx, cy];
+    }
+    drag.cur = [x, y];
   }
   const touches = new Map(), held = new Set(); let pinch = 0;
   cv.addEventListener('pointerdown', e => {
@@ -873,12 +920,15 @@ const Art = (() => {
     if (!playing) return; hover = toWorld(e.clientX, e.clientY);
     if (touches.has(e.pointerId)) { touches.set(e.pointerId, [e.clientX, e.clientY]); if (touches.size === 2) { const [a, b] = [...touches.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) zoomAt(d / pinch, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); pinch = d; return; } }
     if (!drag) return;
-    if (drag.kind === 'paint') { if (!['road', 'fence', 'x'].includes(tool)) return; const [x, y] = anchor(tool, ...hover); while (drag.x !== x || drag.y !== y) { if (Math.abs(x - drag.x) > Math.abs(y - drag.y)) drag.x += Math.sign(x - drag.x); else drag.y += Math.sign(y - drag.y); useTool(drag.x, drag.y, true); } return; }
+    if (drag.kind === 'paint') {
+      const [x, y] = anchor(tool, ...hover); if (tool === 'pole') { runLine(x, y); return; } // dragging spaces the poles out
+      if (!['road', 'fence', 'x'].includes(tool)) return; while (drag.x !== x || drag.y !== y) { if (Math.abs(x - drag.x) > Math.abs(y - drag.y)) drag.x += Math.sign(x - drag.x); else drag.y += Math.sign(y - drag.y); useTool(drag.x, drag.y, true); } return; }
     if (Math.hypot(e.clientX - (drag.x0 ?? drag.x), e.clientY - (drag.y0 ?? drag.y)) > 6) drag.far = true;
     if (drag.kind === 'pan' || drag.kind === 'tap' && drag.far) { cam.x -= (e.clientX - drag.x) / cam.z; cam.y -= (e.clientY - drag.y) / cam.z; } drag.x = e.clientX; drag.y = e.clientY;
   });
   const lift = e => {
     touches.delete(e.pointerId); pinch = 0; const d = drag, x = e.clientX, y = e.clientY; drag = null; if (!d || !playing || e.type === 'pointercancel') return;
+    if (d.kind === 'paint' && tool === 'pole' && d.ok && Math.hypot(d.ok[0] - d.x, d.ok[1] - d.y) >= 2) useTool(...d.ok, true); // the line ends where you let go
     if (d.kind === 'box' && d.far) { const [x0, x1] = [d.x0, x].sort((a, b) => a - b), [y0, y1] = [d.y0, y].sort((a, b) => a - b); if (!d.add) picked.clear(); for (const u of S.u) { const [a, b] = toScreen(u.x, u.y, 8); if (a > x0 && a < x1 && b > y0 && b < y1) picked.add(u.id); } sel = null; panels(); return; }
     if (d.kind !== 'box' && d.kind !== 'tap' || d.far) return; if (tool) { useTool(...anchor(tool, ...toWorld(x, y))); return; }
     const u = unitAt(S.u, x, y, 18);
@@ -939,7 +989,12 @@ const Art = (() => {
   }
   // A gate faces across the barrier it stands in, or along its road when it stands alone
   function gateWay(x, y) { const bar = (a, b) => Sim.inside(a, b) && BARS.includes(S.x.map.get(S.x.occ[I(a, b)])?.type), way = (a, b) => Sim.inside(a, b) && S.road[I(a, b)], ax = bar(x - 1, y) + bar(x + 1, y), ay = bar(x, y - 1) + bar(x, y + 1), alongX = ax !== ay ? ay > ax : !!(way(x - 1, y) || way(x + 1, y)); return +(rot % 2 ? !alongX : alongX); }
-  const art = b => b.type === 'gate' ? Art.sprite('gate', gateWay(b.x, b.y)) : Art.forBuilding(b);
+  // Which neighbours a fence joins, as bits in the order of Art.LINKS. Diagonals only where no straight piece already closes the corner
+  function fenceLinks(x, y) {
+    const bar = (a, b) => Sim.inside(a, b) && BARS.includes(S.x.map.get(S.x.occ[I(a, b)])?.type), [cx, cy] = corner(x, y); let m = 0;
+    for (const [dx, dy] of Art.LINKS) if (bar(x + dx, y + dy) && !(dx && dy && (bar(x + dx, y) || bar(x, y + dy)))) { const c = corner(x + dx, y + dy); m |= 1 << Art.LINKS.findIndex(l => l[0] === c[0] - cx && l[1] === c[1] - cy); } return m;
+  }
+  const art = b => b.type === 'fence' ? Art.sprite('fence', fenceLinks(b.x, b.y)) : b.type === 'gate' ? Art.sprite('gate', gateWay(b.x, b.y)) : Art.forBuilding(b);
   const glow = document.createElement('canvas'); glow.width = glow.height = 128; { const g = glow.getContext('2d'), r = g.createRadialGradient(64, 64, 0, 64, 64, 64); r.addColorStop(0, '#ffdc9ab0'); r.addColorStop(.4, '#ffb45a48'); r.addColorStop(1, '#ff9a3a00'); g.fillStyle = r; g.fillRect(0, 0, 128, 128); }
   const diamond = (x, y, s, fill, stroke) => { ctx.beginPath(); for (const p of [[x, y], [x + s, y], [x + s, y + s], [x, y + s]]) ctx.lineTo(...P(...p)); ctx.closePath(); if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke(); } };
   const reach = (x, y, r, c) => { const [a, b] = P(x, y); ctx.beginPath(); ctx.ellipse(a, b, r * TW * 1.414, r * TH * 1.414, 0, 0, 7); ctx.fillStyle = c + '22'; ctx.fill(); ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.stroke(); };
@@ -955,27 +1010,31 @@ const Art = (() => {
     const stamp = (s, x, y, j = 0, size = 1) => { const [a, b] = Art.P(...corner(x, y, size)); ctx.drawImage(s.c, a - s.ox + j, b - s.oy, s.w, s.h); };
     // Water glints
     ctx.fillStyle = '#d5ecec'; for (let i = 0; i < N * N; i += 3) if (S.tiles[i] === Sim.WATER && seen(i % N, i / N | 0)) { const w = Math.sin(clock * 1.3 + i * 1.7), [a, b] = P(i % N + .5, (i / N | 0) + .5); if (w > .1) { ctx.globalAlpha = w * .5; ctx.beginPath(); ctx.ellipse(a + Math.sin(i) * 9, b + Math.cos(i * 3) * 4, 6 * w, 1.1, 0, 0, 7); ctx.fill(); } } ctx.globalAlpha = 1;
-    // Roads, joined into one ribbon. The centre line is lit where electricity flows
-    const isGate = k => S.x.map.get(S.x.occ[k])?.type === 'gate', way = (x, y) => Sim.inside(x, y) && (S.road[I(x, y)] || S.tiles[I(x, y)] === Sim.BRIDGE || isGate(I(x, y))), all = new Path2D(), live2 = new Path2D(), dead = new Path2D();
-    for (let i = 0; i < N * N; i++) if (S.road[i] || isGate(i) || S.tiles[i] === Sim.BRIDGE && S.x.linked[i]) {
-      const x = i % N, y = i / N | 0; if (!seen(x, y)) continue; const c = P(x + .5, y + .5), wire = S.x.linked[i] ? live2 : dead; let n = 0;
-      for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) if (way(x + dx, y + dy)) { const e = P(x + .5 + dx / 2, y + .5 + dy / 2); for (const p of [all, wire]) { p.moveTo(...c); p.lineTo(...e); } n++; } if (!n) for (const p of [all, wire]) { p.moveTo(...c); p.lineTo(c[0] + .1, c[1]); }
+    // Roads, joined into one ribbon.
+    const isGate = k => S.x.map.get(S.x.occ[k])?.type === 'gate', way = (x, y) => Sim.inside(x, y) && (S.road[I(x, y)] || S.tiles[I(x, y)] === Sim.BRIDGE || isGate(I(x, y))), all = new Path2D(), mid = new Path2D();
+    for (let i = 0; i < N * N; i++) if (S.road[i] || isGate(i)) {
+      const x = i % N, y = i / N | 0; if (!seen(x, y)) continue; const c = P(x + .5, y + .5); let n = 0;
+      for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) if (way(x + dx, y + dy)) { const e = P(x + .5 + dx / 2, y + .5 + dy / 2); all.moveTo(...c); all.lineTo(...e); for (const [f, g] of [[.12, .5], [.74, 1]]) { mid.moveTo(c[0] + (e[0] - c[0]) * f, c[1] + (e[1] - c[1]) * f); mid.lineTo(c[0] + (e[0] - c[0]) * g, c[1] + (e[1] - c[1]) * g); } n++; } if (!n) { all.moveTo(...c); all.lineTo(c[0] + .1, c[1]); }
     }
-    ctx.lineCap = ctx.lineJoin = 'round'; for (const [p, c, w] of [[all, '#e2dfc6', 24], [all, '#3c464a', 20], [dead, '#8b9694', 2.4], [live2, '#ffd23f', 3]]) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.stroke(p); }
+    ctx.lineCap = ctx.lineJoin = 'round'; for (const [p, c, w] of [[all, '#e2dfc6', 24], [all, '#3c464a', 20], [mid, '#d9dcd0', 2]]) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.stroke(p); }
+    // While you place something that makes, carries or uses power, show where power reaches
+    const showGrid = tool && tool !== 'x' && (B[tool].draw || B[tool].grid) || sel && (B[sel.type].grid || B[sel.type].draw);
+    if (showGrid) { ctx.beginPath(); for (let k = 0; k < N * N; k++) if (S.x.cover[k] >= 0) { const x = k % N, y = k / N | 0; if (!seen(x, y)) continue; ctx.moveTo(...P(x, y)); for (const p of [[x + 1, y], [x + 1, y + 1], [x, y + 1]]) ctx.lineTo(...P(...p)); ctx.closePath(); } ctx.fillStyle = '#ffd23f4a'; ctx.fill(); }
     // Where tonight's zombies will walk
     if (S.phase === 'day' && playing) {
       for (const r of routes) { ctx.beginPath(); for (const [x, y] of r) ctx.lineTo(...P(x + .5, y + .5)); ctx.setLineDash([7, 9]); ctx.lineDashOffset = calm ? 0 : -clock * 22; ctx.strokeStyle = '#5a141080'; ctx.lineWidth = 6; ctx.stroke(); ctx.strokeStyle = '#ff4b33'; ctx.lineWidth = 3; ctx.stroke(); }
       ctx.setLineDash([]); for (const [x, y] of S.fronts) ring2(x + .5, y + .5, 22 + (calm ? 0 : Math.sin(clock * 3) * 4), '#ff4b33', 4);
     }
     // Things drawn flat on the ground
-    if (sel) { const s = B[sel.type].size, d = B[sel.type]; diamond(sel.x, sel.y, s, '#f3f3e444', '#f3f3e4'); if (d.range) reach(...Sim.mid(sel), sel.type === 'turret' ? Sim.turretStats(sel).range : d.range, '#ffd23f'); if (d.reach) diamond(sel.x - d.reach, sel.y - d.reach, d.reach * 2 + s, '#f3f3e422', '#f3f3e4'); if (sel.rally) ring2(...sel.rally, 11, '#ffd23f', 3); }
+    if (sel) { const s = B[sel.type].size, d = B[sel.type]; diamond(sel.x, sel.y, s, '#f3f3e444', '#f3f3e4'); if (d.range) reach(...Sim.mid(sel), sel.type === 'turret' ? Sim.turretStats(sel).range : d.range, '#ffd23f'); if (d.grid && !d.range) reach(...Sim.mid(sel), d.grid, '#ffd23f'); if (d.reach) diamond(sel.x - d.reach, sel.y - d.reach, d.reach * 2 + s, '#f3f3e422', '#f3f3e4'); if (sel.rally) ring2(...sel.rally, 11, '#ffd23f', 3); }
     const peek = (tool || picked.size) && hover && !drag ? (() => { const v = V(...hover), p = Art.P(...v); return [p[0], p[1], v[0] + v[1]]; })() : null; // things in front of the pointer fade while you aim
-    let ghost = null; if (tool && hover && !drag?.far) {
+    let ghost = null; const wires = S.x.wires.map(([a, b]) => [Sim.mid(a), b, false, a]); if (tool && hover && !drag?.far) {
       const [x, y] = anchor(tool, ...hover); if (tool === 'x') { if (Sim.inside(x, y)) diamond(x, y, 1, '#c93a2577', '#ff5b3a'); }
       else if (Sim.inside(x, y)) {
         const why = Sim.canPlace(S, tool, x, y), d = B[tool], s = d.size, n = tool === 'logger' ? Sim.inReach(S, x, y, 2, Sim.TREE) : tool === 'miner' ? Sim.inReach(S, x, y, 2, Sim.ORE) : 0; if (d.range) reach(x + .5, y + .5, d.range, why ? '#ff5b3a' : '#ffd23f'); if (d.reach) diamond(x - d.reach, y - d.reach, d.reach * 2 + s, '#f3f3e422', '#f3f3e4');
-        diamond(x, y, s, why ? '#c93a2577' : '#b6ff9a88', why ? '#ff5b3a' : '#f3f3e4'); const road = tool !== 'road' && !BARS.includes(tool) && !Sim.roadside(S, x, y, s) ? 'Needs a power road beside it' : '';
-        ghost = { x, y, s, why, note: why || [n ? tool === 'logger' ? `${Math.min(n, 10)} of 10 trees` : `${Math.min(n, 8)} of 8 ore` : '', road].filter(Boolean).join('. ') };
+        diamond(x, y, s, why ? '#c93a2577' : '#b6ff9a88', why ? '#ff5b3a' : '#f3f3e4'); if (d.grid) reach(x + .5, y + .5, d.grid, '#ffd23f');
+        const dark = d.draw && !Sim.gridsAt(S, x, y, s).length ? 'No power here yet' : '', joins = tool === 'pole' ? S.b.filter(b => B[b.type].grid && Math.hypot(Sim.mid(b)[0] - x - .5, Sim.mid(b)[1] - y - .5) <= Sim.SPAN) : []; if (tool === 'pole' && !why) for (const b of joins) wires.push([[x + .5, y + .5], b, true]);
+        ghost = { x, y, s, why, note: why || [n ? tool === 'logger' ? `${Math.min(n, 10)} of 10 trees` : `${Math.min(n, 8)} of 8 ore` : '', dark, tool === 'pole' && !joins.length ? `Too far to join: poles reach ${Sim.SPAN} tiles` : ''].filter(Boolean).join('. ') };
       }
     }
     // Selected drones: a ring, and a line to where they are going
@@ -989,11 +1048,16 @@ const Art = (() => {
     let list = objs; if (ghost && tool !== 'road') { const c = corner(ghost.x, ghost.y, ghost.s), o = { d: c[0] + c[1] + ghost.s, ghost: 1, x: ghost.x, y: ghost.y }, k = objs.findIndex(q => q.d > o.d), i = k < 0 ? objs.length : k; list = [...objs.slice(0, i), o, ...objs.slice(i)]; }
     for (const o of list) {
       const mid = o.d - (o.b && B[o.b.type].size === 2 ? 1 : .5); while (j < live.length && live[j].vd < mid + .5) one(live[j++]); if (!seen(o.x, o.y)) continue;
-      if (o.ghost) { ctx.globalAlpha = .65; stamp(Art.sprite(tool === 'turret' ? 'turretIcon' : tool, tool === 'gate' ? gateWay(o.x, o.y) : 0), o.x, o.y, 0, B[tool].size); continue; }
+      if (o.ghost) { ctx.globalAlpha = .65; stamp(Art.sprite(tool === 'turret' ? 'turretIcon' : tool, tool === 'gate' ? gateWay(o.x, o.y) : tool === 'fence' ? fenceLinks(o.x, o.y) : 0), o.x, o.y, 0, B[tool].size); continue; }
       const b = o.b, fade = ghostly && b?.type !== 'home' ? .28 : peek && o.d > peek[2] + .6 && covers(o) ? .35 : 1; if (ghostly && b) diamond(o.x, o.y, B[b.type].size, null, '#f3f3e499'); ctx.globalAlpha = fade;
       if (b) { stamp(art(b), b.x, b.y, S.t - (b.hit ?? -9) < .1 ? 1.5 : 0, B[b.type].size); if (b.type === 'turret') head(b, fade); } else stamp(o.s, o.x, o.y, o.j);
     }
     while (j < live.length) one(live[j++]); for (const u of live) one(u, .4); ctx.globalAlpha = 1; // a faint second pass shows people, drones and zombies through whatever hides them
+    // Wires, slung between pole tops
+    const TOP = { pole: 55, generator: 27, home: 50 }; ctx.lineCap = 'round'; for (const [p, b, plan, from] of wires) {
+      [ax, ay] = P(...p, TOP[from ? from.type : 'pole']), [bx, by] = P(...Sim.mid(b), TOP[b.type]), sag = 6 + Math.hypot(ax - bx, ay - by) * .06;
+      for (const o of plan ? [0] : [-4, 4]) { ctx.beginPath(); ctx.moveTo(ax + o, ay); ctx.quadraticCurveTo((ax + bx) / 2 + o, (ay + by) / 2 + sag, bx + o, by); ctx.strokeStyle = plan ? '#ffd23f' : '#1d282c'; ctx.lineWidth = plan ? 2.4 : 1.5; ctx.setLineDash(plan ? [5, 5] : []); ctx.stroke(); } ctx.setLineDash([]);
+    }
     // Generator smoke
     if (!calm && speed && Math.random() < dt * 7) { const h = S.b.filter(b => b.type === 'generator' && b.on), b = h[Math.random() * h.length | 0]; if (b) { const [x, y] = corner(b.x, b.y), [wx, wy] = unV(x + .3, y + .4); parts.push({ x: wx, y: wy, z: 44, vx: 5, vy: 0, vz: 13, g: 0, r: 3.2, life: 2, age: 0, col: '#d5d8d2', soft: 1 }); } }
     // Night falls over the land, then the lamps come on
@@ -1003,7 +1067,7 @@ const Art = (() => {
       for (const e of S.e) if (seen(e.x, e.y)) one(e, .55 * dusk); // zombies keep some of their colour, so they stand out in the dark
       ctx.globalAlpha = 1; ctx.save(); ctx.globalCompositeOperation = 'lighter';
       const lamp = (x, y, z, r, k = 1) => { if (!seen(x, y)) return; const [a, b] = P(x, y, z); ctx.globalAlpha = dusk * k; ctx.drawImage(glow, a - r, b - r * .8, r * 2, r * 1.6); };
-      for (const b of S.b) if (!BARS.includes(b.type) && (b.on || b.type === 'home')) lamp(...Sim.mid(b), 6, b.type === 'home' ? 130 : 48, .7); for (const u of S.u) lamp(u.x, u.y, 6, 30, .6);
+      for (const b of S.b) if (!BARS.includes(b.type) && b.type !== 'pole' && (b.on || b.type === 'home')) lamp(...Sim.mid(b), 6, b.type === 'home' ? 130 : 48, .7); for (const u of S.u) lamp(u.x, u.y, 6, 30, .6);
       ctx.globalAlpha = dusk; ctx.fillStyle = '#ff4030'; for (const e of S.e) if (seen(e.x, e.y)) { const k = e.type === 'brute' ? 1.65 : 1, [a, b] = P(e.x, e.y); ctx.beginPath(); ctx.arc(a + (e.face || 1) * (e.type === 'runner' ? 9 : 7) * k, b - 17.4 * k, 1.3 * k, 0, 7); ctx.fill(); } ctx.restore();
     }
     ctx.globalAlpha = 1; for (const p of S.shots) { const q = Math.hypot(p.tx - p.x, p.ty - p.y), f = Math.min(1, q / p.d0), [a, b] = P(p.x, p.y, p.z * f + 9 * (1 - f)), [c, d] = P(p.tx, p.ty, 9), l = Math.hypot(c - a, d - b) || 1; ctx.strokeStyle = '#fff0b0'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(a - (c - a) / l * 12, b - (d - b) / l * 12); ctx.stroke(); }
@@ -1044,7 +1108,7 @@ const Art = (() => {
   function frame(now) { const dt = Math.min(.1, (now - last) / 1000 || 0); last = now; tick(dt); requestAnimationFrame(frame); }
   // The title screen looks out over a working homestead at dusk
   function showOff() {
-    const T = Sim.create(20), { C } = Sim; T.wood = T.metal = 1e5; for (const [t, n, r] of [['generator', 3, 4], ['logger', 2, 6], ['miner', 2, 6], ['bay', 1, 4], ['turret', 6, 5]]) for (let i = 0; i < n; i++) { let best = null; for (let y = 4; y < N - 4; y++) for (let x = 4; x < N - 4; x++) if (!Sim.canPlace(T, t, x, y) && (Sim.roadside(T, x, y, B[t].size) || t === 'logger' || t === 'miner')) { const d = Math.abs(Math.hypot(x - C, y - C) - r) + (x * 7 + y * 3) % 5 * .3; if (!best || d < best[0]) best = [d, x, y]; } if (best) Sim.place(T, t, best[1], best[2]); }
+    const T = Sim.create(20), { C } = Sim; T.wood = T.metal = 1e5; for (const [t, n, r] of [['generator', 3, 4], ['logger', 2, 6], ['miner', 2, 6], ['bay', 1, 4], ['turret', 6, 5]]) for (let i = 0; i < n; i++) { let best = null; for (let y = 4; y < N - 4; y++) for (let x = 4; x < N - 4; x++) if (!Sim.canPlace(T, t, x, y) && Sim.gridsAt(T, x, y, 1).length) { const d = Math.abs(Math.hypot(x - C, y - C) - r) + (x * 7 + y * 3) % 5 * .3; if (!best || d < best[0]) best = [d, x, y]; } if (best) Sim.place(T, t, best[1], best[2]); }
     T.b.forEach((b, i) => { b.on = true; if (b.type === 'turret') { b.level = 1 + i % 4; b.aim = [[1, .2], [-.6, 1], [.4, 1]][i % 3]; } b.hp = Sim.maxHp(b); }); T.x.events = []; open(T); T.timer = 20; dusk = 0; cam.z = Math.max(.9, Math.min(1.9, innerWidth / 850)); cam.x -= innerWidth * .2 / cam.z * (innerWidth > 760); cam.y += innerHeight * .02;
   }
   window.zombieDefense = { get S() { return S; }, tick, begin, panels, toScreen, cam, turn, setSpeed, get picked() { return picked.size; } }; // for tests

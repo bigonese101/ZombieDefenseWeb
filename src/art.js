@@ -34,6 +34,7 @@ const Art = (() => {
   // Slanted hazard stripes along a lit wall
   const hazard = (a, b, z, w, h, n = 5) => { onL(a, b, z, w, h, '#ffc52e'); for (let i = 0; i < n; i++) { const s = w / n, q = a + i * s; poly([P(q, b, z), P(q + s * .5, b, z), P(q + s, b, z + h), P(q + s * .5, b, z + h)], '#262d30'); } };
 
+  const LINKS = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]]; // the ways a fence can join, as seen on screen
   const DRAW = {
     home() {
       shadow(.12, .2, 1.86, 1.84, .5); pad(.04, .04, 1.96, 1.96, '#b9b8a4');
@@ -80,7 +81,17 @@ const Art = (() => {
       drum(.5, .5, .2, 6, h, DARK); for (let i = 1; i < lv; i++) { const [x, y] = P(.5, .5, 6 + i * 4); g.beginPath(); g.ellipse(x, y, 8.8, 4.4, 0, Math.PI, 0, true); g.strokeStyle = ORANGE; g.lineWidth = 2; g.stroke(); }
     },
     turretIcon() { DRAW.turret(1); gun(g, ...P(.5, .5, 17), .8, .45, 1); },
-    fence(v) { shadow(.1, .32, .9, .7, .2); box(.08, .08, .92, .92, 0, 11, '#b4b6aa'); hazard(.08, .92, 2, .84, 4, 6); for (const [a, b] of [[.14, .86], [.5, .86], [.86, .86], [.86, .5], [.86, .14], [.14, .14], [.5, .14], [.14, .5]]) line([P(a, b, 11), P(a, b, 24)], '#5f6d70', 1.8); for (const z of [15, 19, 23]) line([P(.14, .86, z), P(.86, .86, z), P(.86, .14, z), P(.14, .14, z), P(.14, .86, z)], '#c9d3d2', .9); },
+    // v: one bit for each neighbour the fence joins, in the order of LINKS. A lone piece gets a short panel each way
+    fence(v) {
+      const c = [.5, .5], ends = LINKS.filter((_, i) => (v || 5) >> i & 1).map(([x, y]) => [.5 + x / 2, .5 + y / 2]);
+      const span = ([a, b]) => {
+        const q = (t, z) => P(.5 + (a - .5) * t, .5 + (b - .5) * t, z), lit = Math.abs(b - .5) < .01, base = lit ? '#b4b6aa' : '#7e858a', [x0, y0] = P(...c), [x1, y1] = P(a, b); line([[x0 + 5, y0 + 2], [x1 + 5, y1 + 2]], '#14202c38', 5);
+        line([q(0, 2), q(1, 2)], dark(base, .35), 7); line([q(0, 5), q(1, 5)], base, 6); for (let i = 0; i < 4; i += 2) line([q(i / 4 + .06, 5), q(i / 4 + .2, 5)], '#ffc52e', 4);
+        poly([q(0, 8), q(1, 8), q(1, 25), q(0, 25)], '#c9d3d238'); for (let i = 1; i < 5; i++) line([q(i / 5, 8), q(i / 5, 25)], '#93a1a3', .8); for (const z of [13, 19]) line([q(0, z), q(1, z)], '#93a1a3', .8); line([q(0, 25), q(1, 25)], '#dfe6e3', 2);
+      };
+      const back = e => e[0] + e[1] < 1; ends.filter(back).forEach(span); line([P(...c, 0), P(...c, 28)], '#4c585c', 4); line([P(...c, 2), P(...c, 27)], '#8d9a9c', 1.4); oval(...P(...c, 28.5), 2.6, 1.8, ORANGE); ends.filter(e => !back(e)).forEach(span);
+    },
+    pole() { shadow(.42, .42, .58, .58, .5); pad(.32, .32, .68, .68, PADC); line([P(.5, .5, 0), P(.5, .5, 58)], '#6b4f3a', 4); line([P(.5, .5, 2), P(.5, .5, 57)], '#93705a', 1.4); const [x, y] = P(.5, .5, 53); line([[x - 11, y + 2], [x + 11, y - 2]], '#6b4f3a', 3.4); for (const d of [-9, 0, 9]) { oval(x + d, y - 3 - d * .18, 2, 2.6, '#dff3f5'); } box(.44, .5, .58, .62, 30, 40, STEEL); },
     // v 0: traffic passes along b (the barrier runs along a). v 1: the other way round
     gate(v) {
       const f = (a0, b0, a1, b1, ...r) => v ? box(b0, a0, b1, a1, ...r) : box(a0, b0, a1, b1, ...r), q = (a, b, z) => v ? P(b, a, z) : P(a, b, z);
@@ -94,7 +105,7 @@ const Art = (() => {
     },
     rock(v) { const [x, y] = P(.5, .5), h = [38, 50, 30][v]; const L = [[x - 30, y + 2], [x - 17, y - h * .55], [x - 3, y - h], [x + 2, y + 14], [x - 12, y + 10]], R = [[x - 3, y - h], [x + 12, y - h * .66], [x + 30, y + 1], [x + 14, y + 9], [x + 2, y + 14]]; poly(L, '#a9a596'); poly(R, '#6b7078'); poly([[x - 17, y - h * .55], [x - 3, y - h], [x - 7, y - h * .35]], '#cfcabb'); poly([[x - 3, y - h], [x + 12, y - h * .66], [x + 3, y - h * .42]], '#878b91'); if (v === 1) { poly([[x - 10, y - h * .78], [x - 3, y - h], [x + 4, y - h * .84], [x - 1, y - h * .7], [x - 5, y - h * .76]], '#f4f6f2'); } },
     ore(v) { const [x, y] = P(.5, .5), h = [20, 26, 16][v]; oval(x + 6, y + 2, 20, 8, '#14202c38'); poly([[x - 20, y + 1], [x - 13, y - h * .6], [x - 3, y - h], [x + 1, y + 9], [x - 8, y + 6]], '#7d6f69'); poly([[x - 3, y - h], [x + 10, y - h * .7], [x + 19, y - 1], [x + 9, y + 6], [x + 1, y + 9]], '#51494e'); for (const p of [[[-15, -4], [-9, -9], [-7, -3], [-2, -8]], [[4, -h * .55], [8, -6], [13, -7]], [[-6, 3], [-3, -2], [0, 2]]]) { const q = p.map(([a, b]) => [x + a, y + b]); line(q, '#c2541a', 4); line(q, '#ffae5c', 1.8); } },
-    road() { pad(.02, .02, .98, .98, '#3c464a'); line([P(.5, .08), P(.5, .92)], '#ffd23f', 2.6); },
+    road() { pad(.02, .02, .98, .98, '#3c464a'); for (const b of [.1, .58]) line([P(.5, b), P(.5, b + .28)], '#f3f3e4', 2.4); },
   };
   const cache = new Map();
   // Returns {c, ox, oy}: a canvas and where the tile's top corner sits in it
@@ -156,5 +167,5 @@ const Art = (() => {
     }
     return { c, ox: W / 2, oy: 30, w: W, h: H };
   }
-  return { TW, TH, P, sprite, forBuilding, gun, person, ground };
+  return { TW, TH, LINKS, P, sprite, forBuilding, gun, person, ground };
 })();

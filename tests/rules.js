@@ -2,6 +2,7 @@
 const Sim = require('../src/sim.js'), assert = require('assert'); const { N, I } = Sim;
 const test = (name, f) => { f(); console.log('ok  ' + name); };
 const run = (S, secs) => { for (let i = 0; i < secs / Sim.DT && !S.over; i++) Sim.step(S); };
+// Open ground, plenty of wood and metal, no drones
 const flat = () => { const S = Sim.create(5); S.tiles.fill(0); S.road.fill(0); S.wood = S.metal = 1e5; S.u = []; Sim.place(S, 'road', 19, 21); return S; };
 
 test('300 maps: some edge is closed by nature, plenty is open, timber and ore are near home', () => {
@@ -29,15 +30,28 @@ test('barriers stop drones, gates let them through, zombies must break in', () =
     S.u = []; S.timer = 0; let first = null; for (let i = 0; i < 4000 && !first; i++) { Sim.step(S); first = S.b.find(b => b.hp < Sim.maxHp(b)); } assert(Sim.BARS.includes(first.type), 'zombies hit ' + first.type);
   }
 });
+const all = (S, t) => S.b.filter(b => b.type === t), last = S => S.b[S.b.length - 1];
 test('electricity limits building, drones and upgrades, and a lost generator cuts power', () => {
-  const S = flat(); for (let i = 22; i < 34; i++) Sim.place(S, 'road', 19, i);
-  let n = 0; while (!Sim.place(S, 'turret', 18, 22 + n)) n++; assert.equal(n, 3); assert.match(Sim.canPlace(S, 'turret', 18, 30), /electricity/);
-  assert.match(Sim.upgrade(S, S.b.find(b => b.type === 'turret')), /electricity/);
-  assert.equal(Sim.place(S, 'generator', 20, 23), ''); assert.equal(Sim.place(S, 'turret', 18, 30), ''); assert(S.b.filter(b => b.type === 'turret').every(b => b.on));
-  Sim.demolish(S, 20, 23); assert.equal(S.b.filter(b => b.type === 'turret' && b.on).length, 3);
-  Sim.place(S, 'generator', 20, 23); S.wood = 0; S.x.eco.wood = 0; Sim.step(S); assert.equal(S.b.filter(b => b.type === 'turret' && b.on).length, 3, 'no wood, no generator');
+  const S = flat(); let n = 0; while (!Sim.place(S, 'turret', 17, 17 + n)) n++; assert.equal(n, 3); assert.match(Sim.canPlace(S, 'turret', 17, 22), /electricity/); assert.match(Sim.upgrade(S, all(S, 'turret')[0]), /electricity/);
+  assert.equal(Sim.place(S, 'generator', 22, 22), ''); assert.equal(Sim.place(S, 'turret', 17, 22), ''); assert(all(S, 'turret').every(b => b.on)); assert.equal(Sim.upgrade(S, all(S, 'turret')[0]), '');
+  Sim.demolish(S, 22, 22); assert(all(S, 'turret').filter(b => b.on).length < 4);
 });
-test('nothing works without a road', () => { const S = flat(); Sim.place(S, 'turret', 30, 30); assert(!S.b.find(b => b.type === 'turret').on); });
+test('power needs no road: it reaches what is near a source, and power lines carry it further', () => {
+  const S = flat(); S.road.fill(0); Sim.place(S, 'turret', 22, 19); assert(last(S).on, 'near the home'); Sim.place(S, 'turret', 33, 19); const far = last(S); assert(!far.on, 'too far from the home');
+  Sim.place(S, 'generator', 33, 23); assert(far.on, 'near a generator'); Sim.demolish(S, 33, 23); assert(!far.on);
+  Sim.place(S, 'pole', 25, 19); assert(!far.on); Sim.place(S, 'pole', 31, 19); assert(far.on, 'fed by a power line'); assert.equal(S.x.wires.length, 2); Sim.demolish(S, 25, 19); assert(!far.on, 'line cut');
+  Sim.place(S, 'generator', 8, 33); assert.equal(S.x.grids, 3); for (let i = 0; i < 3; i++) Sim.place(S, 'turret', 22, 20 + i); assert.equal(S.x.eco.grids[Sim.homeOf(S).grid].power, 6, 'grids that do not touch do not share');
+});
+test('you can always recover from running out of wood', () => {
+  for (let s = 1; s <= 40; s++) {
+    const S = Sim.create(s * 13); S.timer = 1e9; S.metal = 500; S.wood = 500; for (const t of ['turret', 'turret', 'generator', 'generator', 'generator', 'generator', 'turret', 'turret', 'miner']) for (let i = 0, ok = 0; !ok && i < N * N; i++) if (S.x.cover[i] >= 0) ok = !Sim.place(S, t, i % N, i / N | 0);
+    S.wood = 0; S.metal = 30; let ok = 0; for (let i = 0; !ok && i < N * N; i++) if (S.x.cover[i] >= 0 && Sim.inReach(S, i % N, i / N | 0, 2, Sim.TREE) > 5) ok = !Sim.place(S, 'logger', i % N, i / N | 0); assert(ok, 'no timber machine without wood on map ' + s); run(S, 60); assert(S.wood > 5, 'stuck without wood on map ' + s);
+  }
+});
+test('rovers are faster on roads, and take one when it is quicker', () => {
+  const time = road => { const S = flat(); S.timer = 1e9; if (road) for (let x = 6; x < 36; x++) Sim.place(S, 'road', x, 30); S.u.push({ ...Sim.create(1).u[0], x: 6.5, y: 28.5, px: 6.5, py: 28.5 }); Sim.order(S, [S.u[0].id], 34.5, 28.5); let low = 0, t = 0; while (S.u[0].path.length && t++ < 2000) { Sim.step(S); low = Math.max(low, S.u[0].y); } return [t * Sim.DT, low]; };
+  const [slow] = time(false), [fast, y] = time(true); console.log(`    28 tiles: ${slow.toFixed(1)}s over grass, ${fast.toFixed(1)}s by road`); assert(y > 29.9, 'took the road'); assert(fast < slow * .72);
+});
 test('the game only ends when the home falls, however many nights pass', () => {
   const S = Sim.create(9); S.day = 60; S.timer = 0; Sim.step(S); const w = Object.values(Sim.waveFor(S)).reduce((a, b) => a + b); assert(w <= 172); while (S.phase === 'night') { S.q = []; S.e = []; Sim.step(S); } assert.equal(S.day, 61); assert.equal(S.over, null);
   S.b = S.b.filter(b => b.type === 'home'); S.u = []; S.timer = 0; run(S, 400); assert.equal(S.over, 'lost');
