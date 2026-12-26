@@ -82,6 +82,18 @@ const Art = (() => {
     },
     turretIcon() { DRAW.turret(1); gun(g, ...P(.5, .5, 17), .8, .45, 1); },
     // v: one bit for each neighbour the fence joins, in the order of LINKS. A lone piece gets a short panel each way
+    // v 0 to 3: how far the crop has grown
+    field(v) {
+      pad(.05, .05, 1.95, 1.95, '#8a6644'); for (let i = 0; i < 9; i++) line([P(.12, .2 + i * .2), P(1.88, .2 + i * .2)], '#6f4f34', 2.4);
+      if (v) for (let i = 0; i < 9; i++) for (let a = .16; a < 1.88; a += .11) { const [x, y] = P(a, .2 + i * .2), h = [0, 3, 6, 9][v], w = (i * 7 + a * 90) % 3 - 1; line([[x, y], [x + w * .5, y - h]], v > 2 ? '#c99a2e' : '#5f9440', 1.7); if (v > 1) oval(x + w * .5, y - h, 1.8, v > 2 ? 3 : 2.2, v > 2 ? '#f3cc4c' : '#83b84f'); }
+      for (const [a, b] of [[.05, 1.95], [.68, 1.95], [1.32, 1.95], [1.95, 1.95], [1.95, 1.32], [1.95, .68], [1.95, .05]]) line([P(a, b), P(a, b, 7)], '#dfe3da', 2); line([P(.05, 1.95, 6), P(1.95, 1.95, 6), P(1.95, .05, 6)], '#dfe3da', 1.2);
+    },
+    greenhouse(v) {
+      shadow(.12, .2, 1.86, 1.78, .5); pad(.05, .05, 1.95, 1.95, PADC); box(.16, .24, 1.84, 1.76, 0, 5, HULL, '#6f4f34');
+      for (let i = 0; i < 6; i++) for (let a = .28; a < 1.8; a += .16) { const [x, y] = P(a, .4 + i * .24, 5), h = 2 + v * 2.4; oval(x, y - h, 3.4, 2 + v * .7, i % 2 ? '#4f9a48' : '#6fb558'); if (v > 2) oval(x + 1, y - h - 1, 1.5, 1.5, '#ff5b3a'); }
+      const A = .16, Z = 1.84, F = 1.76, K = .24, M = 1, H = 20, R = 48, glass = '#bfe9ee48'; poly([P(A, F, 5), P(Z, F, 5), P(Z, F, H), P(A, F, H)], glass); poly([P(Z, F, 5), P(Z, K, 5), P(Z, K, H), P(Z, M, R), P(Z, F, H)], '#7fb9c680'); poly([P(A, F, H), P(Z, F, H), P(Z, M, R), P(A, M, R)], '#e2f8fa58');
+      for (let i = 0; i <= 5; i++) { const a = A + (Z - A) * i / 5; line([P(a, F, 5), P(a, F, H), P(a, M, R)], '#f4f7f2', i % 5 ? 1.2 : 2.2); } for (const b of [K, M]) line([P(Z, b, 5), P(Z, b, b === M ? R : H)], '#dfe6e3', 1.8); line([P(A, F, H), P(Z, F, H), P(Z, M, R), P(A, M, R)], '#f4f7f2', 2); line([P(Z, M, R), P(Z, K, H)], '#dfe6e3', 2); line([P(A, F, 13.5), P(Z, F, 13.5)], '#f4f7f2', 1); line([P(.3, M, 42), P(1.7, M, 42)], '#ffb3e6', 2.6); onR(Z, 1.2, 5, .36, 15, ORANGE);
+    },
     fence(v) {
       const c = [.5, .5], ends = LINKS.filter((_, i) => (v || 5) >> i & 1).map(([x, y]) => [.5 + x / 2, .5 + y / 2]);
       const span = ([a, b]) => {
@@ -111,16 +123,22 @@ const Art = (() => {
   // Returns {c, ox, oy}: a canvas and where the tile's top corner sits in it
   function sprite(kind, v = 0) {
     const key = kind + v; if (cache.has(key)) return cache.get(key);
-    const big = ['home', 'bay'].includes(kind) ? 2 : 1, up = 90, w = big * 64 + 40, h = big * 32 + up + 14, c = document.createElement('canvas'), old = g;
+    const big = ['home', 'bay', 'field', 'greenhouse'].includes(kind) ? 2 : 1, up = 90, w = big * 64 + 40, h = big * 32 + up + 14, c = document.createElement('canvas'), old = g;
     c.width = w * SS; c.height = h * SS; g = c.getContext('2d'); g.scale(SS, SS); g.translate(w / 2, up); DRAW[kind](v); g = old;
     const out = { c, ox: w / 2, oy: up, w, h }; cache.set(key, out); return out;
   }
-  const forBuilding = b => sprite(b.type, b.type === 'turret' ? b.level : 0);
+  const forBuilding = b => sprite(b.type, b.type === 'turret' ? b.level : Sim.B[b.type].grow ? Math.min(3, (b.ripe || 0) * 4 | 0) : 0);
+
+  // The machine that brings a crop in, seen from the side. f: which way it drives
+  function harvester(ctx, x, y, f, t) {
+    const old = g; g = ctx; g.save(); g.translate(x, y); g.scale(f, 1); oval(0, 1, 13, 5, '#14202c50'); box(-.16, -.12, .16, .12, 3, 12, '#3f8f55'); poly([[-3, -13], [5, -13], [6, -20], [-2, -20]], GLASS); line([[-3, -20.6], [6.6, -20.6]], HULL, 2.4); for (const a of [-7, 5]) { oval(a, -1, 4, 4, '#20292d'); oval(a, -1, 1.6, 1.6, STEEL); }
+    for (let i = 0; i < 5; i++) { const q = t * 7 + i * 1.257; line([[14, -4], [14 + Math.cos(q) * 5, -4 + Math.sin(q) * 5]], '#ffc52e', 1.8); } g.restore(); g = old;
+  }
 
   // Turret head at a screen point, pointing along the screen direction dx, dy
-  function gun(ctx, x, y, dx, dy, lv, kick = 0, on = true) {
+  function gun(ctx, x, y, dx, dy, lv, kick = 0, on = true, laser = false) {
     const old = g; g = ctx; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l; const len = 15 + lv, px = -dy, py = dx * .6, n = lv > 3 ? 3 : 2, body = on ? HULL : '#9aa3a0';
-    const barrels = () => { for (let i = 0; i < n; i++) { const o = (i - (n - 1) / 2) * 5, a = x + px * o - dx * kick * 3, b = y - 6 + py * o - dy * kick * 3; line([[a, b], [a + dx * len, b + dy * len]], '#1f282c', 3 + lv * .3); line([[a, b - 1], [a + dx * len, b + dy * len - 1]], '#74838a', 1); if (kick) oval(a + dx * (len + 3), b + dy * (len + 3), 3.4, 3, '#ffe9a0'); } };
+    const barrels = () => { if (laser) { const w = 4 + lv * .5, a = x + dx * len, b = y - 6 + dy * len; line([[x, y - 6], [a, b]], '#e9eee9', w + 2); line([[x + dx * 5, y - 6 + dy * 5], [a, b]], '#2b393e', w - 1); for (let i = 0; i < 3; i++) oval(x + dx * (7 + i * 3.4), y - 6 + dy * (7 + i * 3.4), 1.5, 2.6, on ? '#ff4fa0' : '#5b6569'); oval(a, b, 2.6, 2.6, kick ? '#fff' : on ? '#ff8cc4' : '#5b6569'); return; } for (let i = 0; i < n; i++) { const o = (i - (n - 1) / 2) * 5, a = x + px * o - dx * kick * 3, b = y - 6 + py * o - dy * kick * 3; line([[a, b], [a + dx * len, b + dy * len]], '#1f282c', 3 + lv * .3); line([[a, b - 1], [a + dx * len, b + dy * len - 1]], '#74838a', 1); if (kick) oval(a + dx * (len + 3), b + dy * (len + 3), 3.4, 3, '#ffe9a0'); } };
     if (dy < 0) barrels(); oval(x, y - 1, 9, 5, DARK); g.beginPath(); g.ellipse(x, y - 1, 9, 5, 0, 0, Math.PI); g.lineTo(x - 9, y - 7); g.ellipse(x, y - 7, 9, 6, 0, Math.PI, 0); g.closePath(); g.fillStyle = body; g.fill(); g.beginPath(); g.ellipse(x, y - 1, 9, 5, 0, -.2, 1.3); g.lineTo(x + 3, y - 12); g.lineTo(x + 9, y - 7); g.closePath(); g.fillStyle = '#14202c33'; g.fill();
     line([[x - 7, y - 6], [x + 7, y - 6]], ORANGE, 2.4); if (dy >= 0) barrels(); oval(x, y - 13, 1.7, 1.7, on ? '#b6ff9a' : '#ff5b3a'); g = old;
   }
@@ -135,20 +153,22 @@ const Art = (() => {
       poly([[-11, -7], [-9, -13], [7, -13], [12, -7]], C(ORANGE)); poly([[-9, -13], [7, -13], [5, -15], [-7, -15]], C(lite(ORANGE, .45))); poly([[8, -12], [11.4, -7.6], [8.6, -7.6]], u.on === false ? '#5b6569' : '#d9fbff'); g.restore();
       let [dx, dy] = aim || [f, .35]; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l; line([[0, -18], [dx * 12, -18 + dy * 12]], C('#1f282c'), 3); oval(0, -17, 5, 4, C(HULL)); oval(0, -19.4, 1.4, 1.2, u.on === false ? '#ff5b3a' : '#b6ff9a');
     } else if (E[k]) { // the dead: hunched, one leg dragging, arms out
-      const z = k === 'brute' ? 1.65 : 1, fast = k === 'runner', w = Math.sin(t * (fast ? 13 : 5) + u.id), step = u.mv ? w : 0, lurch = u.swing > 0 ? 4 : 0, skin = ['#a9b88c', '#9aae93', '#b5b48e'][u.id % 3];
-      const cloth = k === 'brute' ? '#5c4a4a' : fast ? '#8a3f3a' : ['#53687a', '#6d6350', '#5a5570', '#4f6a5c'][u.id % 4];
-      oval(0, 0, 7 * z, 3 * z, '#14202c55'); g.scale((u.face || 1) * z, z); g.translate(u.mv ? w * .7 : 0, 0);
+      const z = BULK[k] || 1, fast = k === 'runner', w = Math.sin(t * (fast ? 13 : 5) + u.id), step = u.mv ? w : 0, lurch = u.swing > 0 ? 4 : 0, skin = k === 'wader' ? '#7fa394' : ['#a9b88c', '#9aae93', '#b5b48e'][u.id % 3];
+      const cloth = k === 'wader' ? '#3f5c58' : k === 'brute' ? '#5c4a4a' : fast ? '#8a3f3a' : ['#53687a', '#6d6350', '#5a5570', '#4f6a5c'][u.id % 4];
+      if (u.wet) { for (const q of [0, .5]) { const e = (t * .7 + q) % 1; g.globalAlpha *= 1; g.beginPath(); g.ellipse(0, 0, (8 + e * 9) * z, (3.4 + e * 4) * z, 0, 0, 7); g.strokeStyle = '#d5ecec' + ['c0', '90', '60', '30'][e * 4 | 0]; g.lineWidth = 2; g.stroke(); } g.beginPath(); g.rect(-80, -120, 160, 120); g.clip(); g.translate(0, 6 * z); } // waist deep
+      else oval(0, 0, 7 * z, 3 * z, '#14202c55'); g.scale((u.face || 1) * z, z); g.translate(u.mv ? w * .7 : 0, 0);
       line([[-1.8, -6], [-3 + step * 3, 0]], C('#2f3840'), 2.8); line([[1.6, -6], [2 - step * 3.4, 0]], C('#2f3840'), 2.8);
       const lean = fast ? 4 : 2; poly([[-4, -5], [-3.6 + lean * .4, -13], [lean + 2.6, -14.4], [4.4, -5]], C(cloth)); poly([[1.4, -13], [lean + 2.6, -14.4], [4.4, -5], [2, -5]], '#14202c33'); if (u.id % 2) oval(1, -8.5, 1.6, 2, '#7c2b28');
       line([[lean, -12.5], [lean + 7 + lurch, -12 + w]], C(skin), 2.2); line([[lean - 1, -11.6], [lean + 6 + lurch, -9.5 - w]], C(dark(skin, .2)), 2.2);
       oval(lean + 1.6, -17, 3.7, 4, C(skin)); poly([[lean - 2, -18], [lean - .6, -21.4], [lean + 3.4, -21], [lean + 1, -18.8]], C(['#3a332e', '#6b5b45', '#2b2f33'][u.id % 3])); oval(lean + 3.4, -17.4, 1, 1.1, '#ff3f2e'); line([[lean + 3, -14.6], [lean + 4.8, -14.8]], '#3a1f1f', 1.4);
+      if (k === 'wader') { for (const [a, b, l] of [[-2.6, -12.6, 4], [.6, -13.4, 5]]) line([[a, b], [a - .6, b + l]], C('#5f8f3e'), 1.5); poly([[-4.4, -12], [-2, -17], [lean + 1, -14.6]], C('#5a7f73')); line([[lean - 1, -20], [lean - 2.4, -15.4]], C('#5f8f3e'), 1.3); }
     } else { // family
       const m = [[1, '#3d6f9c', '#4a3428'], [.98, '#d8574a', '#b5763a'], [.76, '#f2c038', '#4a3428'], [.62, '#58a06a', '#b5763a']][u.who], step = u.mv ? Math.sin(t * 10 + u.who) : 0; oval(0, 0, 6 * m[0], 2.6 * m[0], '#14202c50'); g.scale((u.face || 1) * m[0], m[0]); g.translate(0, -Math.abs(step) * 1.2);
       line([[-2, -5], [-2 + step * 2.4, 0]], '#38444f', 2.6); line([[2, -5], [2 - step * 2.4, 0]], '#38444f', 2.6); poly([[-4, -4.6], [-3.4, -13], [3.4, -13], [4, -4.6]], m[1]); line([[3, -11.4], [5 + step, -6]], m[1], 2); oval(.4, -16.4, 3.8, 4, '#f0c49b'); g.beginPath(); g.arc(.2, -17.4, 4.1, Math.PI * .95, Math.PI * 2.02); g.fillStyle = m[2]; g.fill(); if (u.who % 2) line([[-3, -17], [-4, -12.6]], m[2], 2.6); oval(2.4, -16.4, .7, .8, '#22282c');
     }
     g.restore(); g = old;
   }
-  const E = Sim.E;
+  const E = Sim.E, BULK = { brute: 1.65, wader: 2.15 };
 
   // Painted ground, drawn once into a large canvas
   function ground(S, scale) {
@@ -167,5 +187,5 @@ const Art = (() => {
     }
     return { c, ox: W / 2, oy: 30, w: W, h: H };
   }
-  return { TW, TH, LINKS, P, sprite, forBuilding, gun, person, ground };
+  return { TW, TH, LINKS, BULK, harvester, P, sprite, forBuilding, gun, person, ground };
 })();

@@ -2,7 +2,7 @@
 const Sim = (() => {
   const N = 40, GRASS = 0, WATER = 1, ROCK = 2, TREE = 3, BRIDGE = 4, ORE = 5;
   const DT = 0.05, C = N / 2 - 1; // C: the home's top corner, in the middle of the map
-  const START = { wood: 120, metal: 140 };
+  const START = { wood: 120, metal: 140, food: 30, gold: 0 }, EATS = .08, KEEP = 20; // EATS: the family's food a second. KEEP: food never sold
 
   // ---- Balance tables -------------------------------------------------------
   // power: electricity made. draw: electricity used. grid: how far a source or pole supplies buildings. reach: how far a machine works.
@@ -18,7 +18,12 @@ const Sim = (() => {
     fence:     { name: 'Barrier', cost: { metal: 4 }, size: 1, hp: 360, desc: 'Blocks everyone. Zombies go around it or tear through it. Drag to run a fence.' },
     gate:      { name: 'Gate', cost: { wood: 8, metal: 8 }, size: 1, hp: 420, desc: 'Lets drones through, and keeps zombies out until they break it. Place it on a barrier or a road.' },
   };
-  const BUILD = ['road', 'logger', 'miner', 'generator', 'pole', 'turret', 'bay', 'fence', 'gate'];
+  // Farms: a crop ripens in grow seconds and gives yield food. Fields need daylight, greenhouses do not
+  Object.assign(B, {
+    field:      { name: 'Crop field', cost: { wood: 10, metal: 30 }, size: 2, hp: 110, draw: 1, grow: 34, yield: 18, sun: true, desc: 'Grows food by day, and its machine harvests it. Your family eats some, and you can sell the rest for gold.' },
+    greenhouse: { name: 'Greenhouse', cost: { wood: 25, metal: 75 }, size: 2, hp: 150, draw: 3, grow: 26, yield: 18, desc: 'Grows food day and night under lamps, faster than a field.' },
+  });
+  const BUILD = ['road', 'logger', 'miner', 'generator', 'pole', 'turret', 'bay', 'fence', 'gate', 'field', 'greenhouse'];
   const BARS = ['fence', 'gate'], MAX_LEVEL = 4, SPAN = 7, ROAD_SPEED = 1.8; // SPAN: longest wire between two poles, in tiles
   const U = {
     rover: { name: 'Rover', cost: { metal: 35 }, draw: 1, hp: 120, dmg: 8, rate: .7, range: 2.7, speed: 2, train: 7 },
@@ -27,6 +32,18 @@ const Sim = (() => {
     walker: { name: 'Walker', plural: 'Walkers', hp: 44, dmg: 8, rate: 1.1, speed: .85, scrap: 2, desc: 'Slow, and never stops.' },
     runner: { name: 'Runner', plural: 'Runners', hp: 30, dmg: 6, rate: .7, speed: 1.9, scrap: 2, desc: 'Very fast.' },
     brute:  { name: 'Brute', plural: 'Brutes', hp: 230, dmg: 26, rate: 1.5, speed: .65, scrap: 8, armor: 2, desc: 'Huge. Smashes barriers.' },
+  };
+  E.wader = { name: 'Wader', plural: 'Waders', hp: 420, dmg: 38, rate: 1.7, speed: .62, scrap: 14, armor: 3, wade: true, desc: 'Enormous. Walks straight through rivers.' };
+  const WADERS = 8; // the first night they come
+  // Bought with gold, for good. cost is the price, more is how much dearer each further level gets
+  const TECH = {
+    seeds:  { name: 'Better seeds', cost: 50, desc: 'Every harvest gives half as much food again.' },
+    blades: { name: 'Diamond blades', cost: 80, desc: 'Timber machines and mining rigs work 40% faster.' },
+    laser:  { name: 'Laser turrets', cost: 140, desc: 'All sentry turrets fire lasers: they hit at once, do half as much damage again, reach further and burn through thick skin.' },
+    plates: { name: 'Rover armour', cost: 90, desc: 'Rovers can take 60% more damage.' },
+    mesh:   { name: 'Titanium barriers', cost: 90, desc: 'Barriers and gates are 60% stronger.' },
+    turbo:  { name: 'Turbo generators', cost: 120, desc: 'Each generator makes 4 more power from the same wood.' },
+    focus:  { name: 'Laser focus', cost: 110, more: 1.7, needs: 'laser', desc: 'Laser turrets do 12% more damage. You can buy this again and again.' },
   };
   const dayLength = d => d === 1 ? 120 : 70;
 
@@ -124,7 +141,7 @@ const Sim = (() => {
 
   function create(seed) {
     const S = { v: 1, seed, rng: seed | 0, t: 0, ...START, day: 1, phase: 'day', timer: dayLength(1),
-      b: [], u: [], e: [], q: [], shots: [], fronts: [], id: 1, over: null, stats: { slain: 0, lost: 0 }, goals: {} };
+      b: [], u: [], e: [], q: [], shots: [], fronts: [], wade: null, tech: {}, autosell: false, id: 1, over: null, stats: { slain: 0, lost: 0 }, goals: {} };
     makeMap(S); wake(S); add(S, 'home', C, C); refresh(S); pickFronts(S);
     for (let i = 0; i < 2; i++) S.u.push(rover(S, C + 2.6, C + .6 + i * .8));
     stepAside(S); economy(S, 0);
@@ -132,11 +149,11 @@ const Sim = (() => {
   }
   // Rebuild the parts that are not saved
   function wake(S) {
-    Object.defineProperty(S, 'x', { value: { events: [], occ: [], map: new Map(), cover: [], wires: [], grids: 0, edges: [], field: null, near: null, eco: null }, enumerable: false, writable: true, configurable: true });
+    Object.defineProperty(S, 'x', { value: { events: [], occ: [], map: new Map(), cover: [], wires: [], grids: 0, edges: [], wet: [], field: null, wade: null, near: null, eco: null }, enumerable: false, writable: true, configurable: true });
     refresh(S); return S;
   }
   const save = S => JSON.stringify(S);
-  const load = s => { const S = JSON.parse(s); if (S.v !== 1) throw Error('old save'); wake(S); stepAside(S); economy(S, 0); return S; };
+  const load = s => { const S = JSON.parse(s); if (S.v !== 1) throw Error('old save'); S.food ??= START.food; S.gold ??= 0; S.tech ??= {}; wake(S); stepAside(S); economy(S, 0); return S; };
   const emit = (S, type, o = {}) => { if (S.x.events.length < 400) S.x.events.push({ type, ...o }); };
 
   // ---- Buildings ------------------------------------------------------------
@@ -146,10 +163,12 @@ const Sim = (() => {
   const byId = (S, id) => S.x.map.get(id), homeOf = S => S.b.find(b => b.type === 'home');
   function add(S, type, x, y) {
     const b = { id: S.id++, type, x, y, hp: B[type].hp, level: 1, cd: 0, born: S.t };
+    if (S.tech.mesh && BARS.includes(type)) { b.plus = 1.6; b.hp *= 1.6; } if (B[type].grow) b.ripe = 0;
     if (type === 'bay') { b.queue = []; b.prog = 0; b.rally = null; }
     S.b.push(b); return b;
   }
-  const maxHp = b => B[b.type].hp * (1 + (b.level - 1) * .4);
+  const maxHp = b => B[b.type].hp * (1 + (b.level - 1) * .4) * (b.plus || 1);
+  const roverHp = S => U.rover.hp * (S.tech.plates ? 1.6 : 1);
   const drawOf = b => (B[b.type].draw || 0) + b.level - 1;
   // Electricity. The home, generators and poles each supply the tiles around them. Areas that touch share their power,
   // and wires join poles to each other and to a source. X.cover: the grid of each tile, or -1. X.wires: pairs to draw.
@@ -177,11 +196,12 @@ const Sim = (() => {
     for (const b of S.b) { X.map.set(b.id, b); for (const k of footprint(b.x, b.y, B[b.type].size)) X.occ[k] = b.id; }
     wire(S); if (!home) return;
     // Zombie routes: open ground is cheap, buildings and barriers can be broken at a price
-    const cost = k => { const t = S.tiles[k]; if (solid(t)) return Infinity; const o = X.occ[k]; if (o) return { fence: 15, gate: 13 }[byId(S, o).type] || 11; return t === TREE ? 1.6 : 1; };
+    const by = wade => k => { const t = S.tiles[k]; if (wade && t === WATER) return 1.2; if (solid(t)) return Infinity; const o = X.occ[k]; if (o) return { fence: 15, gate: 13 }[byId(S, o).type] || 11; return t === TREE ? 1.6 : 1; }, cost = by(false);
     X.field = spread(footprint(home.x, home.y, 2), cost);
     const property = S.b.filter(b => !BARS.includes(b.type)).flatMap(b => footprint(b.x, b.y, B[b.type].size));
-    X.near = spread(property, cost);
-    X.edges = []; for (let i = 0; i < N; i++) for (const [x, y] of [[i, 0], [i, N - 1], [0, i], [N - 1, i]]) if (X.field.dist[I(x, y)] < Infinity) X.edges.push([x, y]);
+    X.near = spread(property, cost); X.wade = spread(footprint(home.x, home.y, 2), by(true));
+    X.edges = []; X.wet = []; // wet: edge tiles only a wader can come from, behind a river or in it
+    for (let i = 0; i < N; i++) for (const [x, y] of [[i, 0], [i, N - 1], [0, i], [N - 1, i]]) if (X.field.dist[I(x, y)] < Infinity) X.edges.push([x, y]); else if (X.wade.dist[I(x, y)] < Infinity) X.wet.push([x, y]);
   }
   const canPay = (S, c) => Object.entries(c).every(([k, v]) => S[k] >= v);
   const pay = (S, c) => { for (const k in c) S[k] -= c[k]; };
@@ -236,16 +256,17 @@ const Sim = (() => {
     const c = upgradeCost(b); if (!c) return 'Already at its best'; if (!canPay(S, c)) return missing(S, c); if (spare(S, b.grid) < 1) return NO_POWER;
     pay(S, c); const r = b.hp / maxHp(b); b.level++; b.hp = maxHp(b) * r; economy(S, 0); emit(S, 'built', { x: mid(b)[0], y: mid(b)[1] }); return '';
   }
-  const turretStats = b => { const d = B.turret, l = b.level - 1; return { range: d.range + l * .45, dmg: d.dmg * (1 + l * .65), rate: d.rate * (1 - l * .08) }; };
+  const turretStats = (S, b) => { const d = B.turret, l = b.level - 1, z = S.tech.laser; return { range: d.range + l * .45 + (z ? .6 : 0), dmg: d.dmg * (1 + l * .65) * (z ? 1.5 * 1.12 ** (S.tech.focus || 0) : 1), rate: d.rate * (1 - l * .08) }; };
 
   // ---- Electricity and resources ---------------------------------------------
   // Who is served first when power runs short. Timber comes first, because generators burn wood
-  const ORDER = ['logger', 'turret', 'rover', 'miner', 'bay'];
+  const ORDER = ['logger', 'turret', 'rover', 'field', 'greenhouse', 'miner', 'bay'];
+  const genPower = S => B.generator.power + (S.tech.turbo ? 4 : 0);
   function economy(S, dt) {
-    let burn = 0, wood = .35, metal = .3; const grids = Array.from({ length: S.x.grids }, () => ({ power: 0, draw: 0 })), logs = new Set(S.b.filter(b => b.type === 'logger').map(b => b.grid));
+    let burn = 0, wood = .35, metal = .3, food = -EATS; const fast = S.tech.blades ? 1.4 : 1; const grids = Array.from({ length: S.x.grids }, () => ({ power: 0, draw: 0 })), logs = new Set(S.b.filter(b => b.type === 'logger').map(b => b.grid));
     // Out of wood, the home's own firewood still keeps two generators going, those that feed timber machines first
     const gens = S.b.filter(b => b.type === 'generator').sort((a, b) => logs.has(b.grid) - logs.has(a.grid)); gens.forEach((b, i) => b.on = S.wood > .5 || i < 2);
-    for (const b of S.b) if (b.type === 'home') grids[b.grid].power += B.home.power; else if (b.type === 'generator' && b.on) { grids[b.grid].power += B.generator.power; burn += B.generator.burn; }
+    for (const b of S.b) if (b.type === 'home') grids[b.grid].power += B.home.power; else if (b.type === 'generator' && b.on) { grids[b.grid].power += genPower(S); burn += B.generator.burn; }
     const left = grids.map(g => g.power), take = (g, n) => { grids[g].draw += n; if (left[g] < n) return false; left[g] -= n; return true; };
     const charge = () => { let g = 0; left.forEach((v, i) => { if (v > left[g]) g = i; }); return grids.length > 0 && take(g, 1); }; // drones charge from whichever grid has most to spare
     for (const type of ORDER) {
@@ -254,16 +275,34 @@ const Sim = (() => {
     }
     for (const b of S.b) {
       if (b.type === 'pole') b.on = grids[b.grid].power > 0;
-      if (b.type === 'logger') wood += b.rate = b.on ? Math.min(10, inReach(S, b.x, b.y, 2, TREE)) * .1 : 0;
-      if (b.type === 'miner') metal += b.rate = b.on ? Math.min(8, inReach(S, b.x, b.y, 2, ORE)) * .1 : 0;
+      if (b.type === 'logger') wood += b.rate = b.on ? Math.min(10, inReach(S, b.x, b.y, 2, TREE)) * .1 * fast : 0;
+      if (b.type === 'miner') metal += b.rate = b.on ? Math.min(8, inReach(S, b.x, b.y, 2, ORE)) * .1 * fast : 0;
     }
+    for (const b of S.b) { // crops
+      const d = B[b.type]; if (!d.grow) continue; b.rate = b.on && !(d.sun && S.phase === 'night') ? yieldOf(S, b) / d.grow : 0; food += b.rate; if (!b.rate) continue;
+      b.ripe = (b.ripe || 0) + dt / d.grow; if (b.ripe >= 1) { b.ripe = 0; S.food += yieldOf(S, b); emit(S, 'harvest', { x: mid(b)[0], y: mid(b)[1], food: yieldOf(S, b) }); }
+    }
+    const fed = S.food > 0; S.food = Math.max(0, S.food - EATS * dt); if (fed && S.food === 0) emit(S, 'hungry');
     wood -= burn; S.wood = Math.max(0, S.wood + wood * dt); S.metal += metal * dt;
     const short = grids.some(g => g.power < g.draw); if (short && S.x.eco && !S.x.eco.short) emit(S, 'short');
-    S.x.eco = { wood, metal, power: grids.reduce((a, g) => a + g.power, 0), draw: grids.reduce((a, g) => a + g.draw, 0), grids, short };
+    S.x.eco = { wood, metal, food, power: grids.reduce((a, g) => a + g.power, 0), draw: grids.reduce((a, g) => a + g.draw, 0), grids, short };
+  }
+
+  const yieldOf = (S, b) => Math.round(B[b.type].yield * (S.tech.seeds ? 1.5 : 1));
+  // Selling: a buyer takes extra food by day, one gold each. The family's own store is never sold
+  const extraFood = S => Math.max(0, Math.floor(S.food - KEEP));
+  function sellFood(S) { const n = extraFood(S); if (S.phase !== 'day') return 'The buyer only comes by day'; if (!n) return `Nothing to sell. Your family keeps ${KEEP} food`; S.food -= n; S.gold += n; emit(S, 'sold', { gold: n }); return ''; }
+  const techCost = (S, id) => Math.round(TECH[id].cost * (TECH[id].more || 1) ** (S.tech[id] || 0) / 5) * 5;
+  const techDone = (S, id) => !!S.tech[id] && !TECH[id].more;
+  function research(S, id) {
+    const t = TECH[id]; if (techDone(S, id)) return 'You already have this'; if (t.needs && !S.tech[t.needs]) return `Needs ${TECH[t.needs].name.toLowerCase()} first`; const c = techCost(S, id); if (S.gold < c) return 'Not enough gold';
+    S.gold -= c; S.tech[id] = (S.tech[id] || 0) + 1;
+    if (id === 'mesh') for (const b of S.b) if (BARS.includes(b.type)) { b.plus = 1.6; b.hp *= 1.6; } if (id === 'plates') for (const u of S.u) u.hp *= 1.6;
+    economy(S, 0); emit(S, 'tech', { id }); return '';
   }
 
   // ---- Drones ---------------------------------------------------------------
-  const rover = (S, x, y) => ({ id: S.id++, type: 'rover', x, y, hp: U.rover.hp, cd: 0, px: x, py: y, path: null, tgt: 0, re: 0, dir: 1, mv: 0, on: true });
+  const rover = (S, x, y) => ({ id: S.id++, type: 'rover', x, y, hp: roverHp(S), cd: 0, px: x, py: y, path: null, tgt: 0, re: 0, dir: 1, mv: 0, on: true });
   function train(S, b, type = 'rover') {
     const d = U[type]; if (!b.on) return 'The drone bay has no electricity';
     if (b.queue.length >= 5) return 'The queue is full'; if (spare(S) < d.draw) return NO_POWER; if (!canPay(S, d.cost)) return missing(S, d.cost);
@@ -326,14 +365,14 @@ const Sim = (() => {
     }
     u.mv = 1; face(u, x, y); return d - s < .04 || !free;
   }
-  function hurt(S, e, dmg) {
-    e.hp -= Math.max(dmg * .2, dmg - (E[e.type].armor || 0)); e.flash = .1;
+  function hurt(S, e, dmg, burn) {
+    e.hp -= burn ? dmg : Math.max(dmg * .2, dmg - (E[e.type].armor || 0)); e.flash = .1;
     if (e.hp <= 0 && !e.dead) { e.dead = true; S.metal += E[e.type].scrap; S.stats.slain++; emit(S, 'slain', { x: e.x, y: e.y, scrap: E[e.type].scrap }); }
   }
   function drones(S, dt) {
     for (const u of S.u) {
       const d = U[u.type]; u.cd -= dt * (u.on ? 1 : .5); u.re -= dt; u.mv = 0; u.flash = Math.max(0, (u.flash || 0) - dt);
-      if (S.phase === 'day' && u.on) u.hp = Math.min(d.hp, u.hp + d.hp * .03 * dt);
+      if (S.phase === 'day' && u.on) u.hp = Math.min(roverHp(S), u.hp + d.hp * .03 * dt);
       const moving = u.path && u.path.length; let t = u.tgt && S.e.find(e => e.id === u.tgt); if (!t) u.tgt = 0;
       const hunted = !!t;
       if (!t) { let best = moving ? d.range : d.range + 1.6; for (const e of S.e) { const q = hyp(e.x - u.x, e.y - u.y); if (q < best && (moving || hyp(e.x - u.px, e.y - u.py) < 5)) { best = q; t = e; } } }
@@ -367,22 +406,25 @@ const Sim = (() => {
   // Nights never end, so waves grow by formula. Past the crowd limit they grow tougher instead.
   const CROWD = 170;
   function waveFor(S, n = S.day) {
-    const w = { walker: 4 + n * 3, runner: n > 2 ? (n - 1) * 2 : 0, brute: n > 4 ? Math.floor((n - 2) * .7) : 0 }, all = w.walker + w.runner + w.brute, k = Math.min(1, CROWD / all), out = {};
+    const w = { walker: 4 + n * 3, runner: n > 2 ? (n - 1) * 2 : 0, brute: n > 4 ? Math.floor((n - 2) * .7) : 0 }, all = w.walker + w.runner + w.brute, k = Math.min(1, CROWD / all), out = {}; if (n >= WADERS) w.wader = Math.min(12, (n - WADERS >> 1) + 1);
     for (const t in w) if (w[t]) out[t] = Math.max(1, Math.round(w[t] * k)); return out;
   }
-  const toughness = n => (1 + (n - 1) * .1 + Math.max(0, n - 8) ** 2 * .012) * Math.max(1, (n * 5.7) / CROWD);
+  const toughness = n => (1 + (n - 1) * .1 + Math.max(0, n - 8) ** 2 * .045) * Math.max(1, (n * 5.7) / CROWD);
   const frontsFor = n => n < 2 ? 1 : n < 4 ? 2 : n < 7 ? 3 : n < 11 ? 4 : 5;
   const strays = n => n < 3 ? 0 : .15; // share of zombies that wander in from anywhere
   // Tonight's main directions: anywhere on the edge of the map that nature has left open, spread apart
   function pickFronts(S) {
     const ed = S.x.edges, any = () => ed[rnd(S) * ed.length | 0]; S.fronts = [];
     while (S.fronts.length < frontsFor(S.day)) { let best = null; for (let i = 0; i < (S.fronts.length ? 10 : 1); i++) { const p = any(), d = Math.min(99, ...S.fronts.map(f => hyp(f[0] - p[0], f[1] - p[1]))); if (!best || d > best[0]) best = [d, p]; } S.fronts.push(best[1]); }
+    // Waders come from behind a river if there is a way, otherwise from anywhere
+    const wet = S.x.wet.length ? S.x.wet : ed; S.wade = S.day >= WADERS ? wet[rnd(S) * wet.length | 0] : null;
   }
   function nightfall(S) {
-    S.phase = 'night'; const w = waveFor(S), list = [];
+    S.phase = 'night'; if (S.day >= WADERS && !S.wade) pickFronts(S); const w = waveFor(S), list = [];
     for (const type in w) for (let i = 0; i < w[type]; i++) list.push([type, (i + .5) / w[type] + rnd(S) * .08]);
     list.sort((a, b) => a[1] - b[1]); const span = Math.min(45, 10 + list.length * .7);
     S.q = list.map(([type, at], i) => {
+      if (E[type].wade) { const lot = [...S.x.wet, ...S.x.edges].filter(p => hyp(p[0] - S.wade[0], p[1] - S.wade[1]) < 3); return { type, at: S.t + 1 + at * span, from: lot[rnd(S) * lot.length | 0] }; }
       const f = S.fronts[i % S.fronts.length], lot = rnd(S) < strays(S.day) ? S.x.edges : S.x.edges.filter(p => hyp(p[0] - f[0], p[1] - f[1]) < 3.6);
       return { type, at: S.t + 1 + at * span, from: lot[rnd(S) * lot.length | 0] };
     });
@@ -392,7 +434,7 @@ const Sim = (() => {
   const earlyBonus = S => Math.round(S.timer * .4);
   function dawn(S) {
     const gift = 15 + S.day * 4; S.metal += gift; S.wood += gift; emit(S, 'dawn', { day: S.day, gift });
-    S.day++; S.phase = 'day'; S.timer = dayLength(S.day); pickFronts(S);
+    S.day++; S.phase = 'day'; S.timer = dayLength(S.day); pickFronts(S); if (S.autosell && extraFood(S)) sellFood(S);
   }
   function harm(S, b, dmg) {
     b.hp -= dmg; b.hit = S.t; emit(S, 'thud', { x: mid(b)[0], y: mid(b)[1], what: b.type }); if (b.hp > 0) return;
@@ -414,7 +456,7 @@ const Sim = (() => {
         if (!shut(S, nx, ny) && !S.x.occ[I(nx | 0, ny | 0)]) { e.x = nx; e.y = ny; e.mv = 1; face(e, t.x, t.y); continue; }
       }
       // Some go for the nearest thing you own, the rest head straight for the family
-      const cell = v => Math.min(N - 1, Math.max(0, v | 0)), k = I(cell(e.x), cell(e.y)), n = (e.raid ? S.x.near : S.x.field).next[k], on = byId(S, S.x.occ[k]), b = on || n >= 0 && byId(S, S.x.occ[n]);
+      const cell = v => Math.min(N - 1, Math.max(0, v | 0)), k = I(cell(e.x), cell(e.y)), n = (d.wade ? S.x.wade : e.raid ? S.x.near : S.x.field).next[k], on = byId(S, S.x.occ[k]), b = on || n >= 0 && byId(S, S.x.occ[n]);
       if (b) {
         const bx = on ? e.x : n % N + .5, by = on ? e.y : (n / N | 0) + .5, r = hyp(bx - e.x, by - e.y); face(e, bx, by);
         if (r > .88) { e.x += (bx - e.x) / r * sp * dt; e.y += (by - e.y) / r * sp * dt; e.mv = 1; }
@@ -422,18 +464,20 @@ const Sim = (() => {
         continue;
       }
       if (n < 0) continue;
-      const tx = n % N + .5 + e.ox, ty = (n / N | 0) + .5 + e.oy, r = hyp(tx - e.x, ty - e.y) || 1, s = Math.min(r, sp * dt * (S.tiles[k] === TREE ? .75 : 1));
+      const tx = n % N + .5 + e.ox, ty = (n / N | 0) + .5 + e.oy, r = hyp(tx - e.x, ty - e.y) || 1, s = Math.min(r, sp * dt * (S.tiles[k] === TREE ? .75 : S.tiles[k] === WATER ? .8 : 1));
       face(e, tx, ty); e.x += (tx - e.x) / r * s; e.y += (ty - e.y) / r * s; e.mv = 1;
     }
   }
   const shoot = (S, x, y, z, t, dmg) => S.shots.push({ x, y, z, tid: t.id, tx: t.x, ty: t.y, d0: Math.max(.3, hyp(t.x - x, t.y - y)), dmg });
   function turrets(S, dt) {
     for (const b of S.b) {
-      if (b.type !== 'home' && !(b.type === 'turret' && b.on)) continue; b.cd -= dt; if (b.cd > 0) continue;
-      const s = b.type === 'home' ? B.home : turretStats(b), [x, y] = mid(b); let t = null, best = Infinity;
-      for (const e of S.e) if (!e.dead && hyp(e.x - x, e.y - y) <= s.range) { const v = S.x.field.dist[I(e.x | 0, e.y | 0)]; if (v < best) { best = v; t = e; } }
+      if (b.type === 'home' ? S.food <= 0 : !(b.type === 'turret' && b.on)) continue; b.cd -= dt; if (b.cd > 0) continue;
+      const s = b.type === 'home' ? B.home : turretStats(S, b), [x, y] = mid(b); let t = null, best = Infinity;
+      for (const e of S.e) if (!e.dead && hyp(e.x - x, e.y - y) <= s.range) { const v = Math.min(1e6, S.x.wade.dist[I(e.x | 0, e.y | 0)]); if (v < best) { best = v; t = e; } }
       if (!t) { b.cd = .1; continue; }
-      b.cd = s.rate; b.shot = S.t; aim(b, x, y, t); shoot(S, x, y, b.type === 'home' ? 30 : 34, t, s.dmg); emit(S, 'shot', { by: b.type });
+      b.cd = s.rate; b.shot = S.t; aim(b, x, y, t);
+      if (b.type === 'turret' && S.tech.laser) { emit(S, 'beam', { x, y, lv: b.level, tx: t.x, ty: t.y }); hurt(S, t, s.dmg, true); continue; }
+      shoot(S, x, y, b.type === 'home' ? 30 : 34, t, s.dmg); emit(S, 'shot', { by: b.type });
     }
     for (const p of S.shots) {
       const t = S.e.find(e => e.id === p.tid); if (t) { p.tx = t.x; p.ty = t.y; }
@@ -446,15 +490,15 @@ const Sim = (() => {
   function step(S) {
     if (S.over) return; S.t += DT; economy(S, DT);
     if (S.phase === 'day') {
-      S.timer -= DT; for (const b of S.b) if (b.hp < maxHp(b)) b.hp = Math.min(maxHp(b), b.hp + maxHp(b) * .025 * DT);
+      S.timer -= DT; for (const b of S.b) if (b.hp < maxHp(b) && (b.type !== 'home' || S.food > 0)) /* a hungry family neither mends nor shoots */ b.hp = Math.min(maxHp(b), b.hp + maxHp(b) * .025 * DT);
       if (S.timer <= 0) nightfall(S);
     }
     drones(S, DT); zombies(S, DT); if (S.over) return; turrets(S, DT);
     if (S.phase === 'night' && !S.q.length && !S.e.length) dawn(S);
   }
   // Cells zombies will walk from a point on the edge to the home, for the route preview
-  function route(S, [x, y]) { const out = []; let k = I(x, y); while (k >= 0 && out.length < 300) { out.push([k % N, k / N | 0]); if (byId(S, S.x.occ[k])?.type === 'home') break; k = S.x.field.next[k]; } return out; }
+  function route(S, [x, y], wade) { const out = []; let k = I(x, y); while (k >= 0 && out.length < 300) { out.push([k % N, k / N | 0]); if (byId(S, S.x.occ[k])?.type === 'home') break; k = (wade ? S.x.wade : S.x.field).next[k]; } return out; }
 
-  return { N, GRASS, WATER, ROCK, TREE, BRIDGE, ORE, DT, C, B, BUILD, BARS, MAX_LEVEL, U, E, I, inside, create, save, load, step, place, canPlace, demolish, upgrade, upgradeCost, turretStats, drawOf, spare, train, order, inReach, waveFor, frontsFor, strays, callEarly, earlyBonus, route, maxHp, mid, byId, homeOf, canPay, dayLength, footprint, gridsAt, SPAN, face, shut };
+  return { N, GRASS, WATER, ROCK, TREE, BRIDGE, ORE, DT, C, B, BUILD, BARS, MAX_LEVEL, U, E, TECH, KEEP, WADERS, roverHp, genPower, yieldOf, extraFood, sellFood, techCost, techDone, research, I, inside, create, save, load, step, place, canPlace, demolish, upgrade, upgradeCost, turretStats, drawOf, spare, train, order, inReach, waveFor, frontsFor, strays, callEarly, earlyBonus, route, maxHp, mid, byId, homeOf, canPay, dayLength, footprint, gridsAt, SPAN, face, shut };
 })();
 if (typeof module !== 'undefined') module.exports = Sim;

@@ -52,8 +52,27 @@ test('rovers are faster on roads, and take one when it is quicker', () => {
   const time = road => { const S = flat(); S.timer = 1e9; if (road) for (let x = 6; x < 36; x++) Sim.place(S, 'road', x, 30); S.u.push({ ...Sim.create(1).u[0], x: 6.5, y: 28.5, px: 6.5, py: 28.5 }); Sim.order(S, [S.u[0].id], 34.5, 28.5); let low = 0, t = 0; while (S.u[0].path.length && t++ < 2000) { Sim.step(S); low = Math.max(low, S.u[0].y); } return [t * Sim.DT, low]; };
   const [slow] = time(false), [fast, y] = time(true); console.log(`    28 tiles: ${slow.toFixed(1)}s over grass, ${fast.toFixed(1)}s by road`); assert(y > 29.9, 'took the road'); assert(fast < slow * .72);
 });
+test('fields grow food by day only, greenhouses also at night, and the family eats', () => {
+  const S = flat(); S.timer = 1e9; run(S, 50); assert(S.food < 27 && S.food > 25); Sim.place(S, 'field', 15, 19); run(S, 40); assert(S.food > 38, 'one harvest');
+  const T = flat(); Sim.place(T, 'field', 15, 19); Sim.place(T, 'greenhouse', 15, 16); T.timer = 0; Sim.step(T); T.q = [{ at: 1e9 }]; run(T, 30); assert.equal(T.b.find(b => b.type === 'field').rate, 0); assert(T.food > 40, 'greenhouse harvest at night');
+});
+test('extra food sells for gold by day only, and the family keeps its store', () => {
+  const S = flat(); S.food = 70.5; assert.equal(Sim.sellFood(S), ''); assert.equal(S.gold, 50); assert(S.food >= 20); assert.match(Sim.sellFood(S), /Nothing/); S.phase = 'night'; S.food = 99; assert.match(Sim.sellFood(S), /by day/);
+});
+test('gold buys tech: lasers hit harder, burn through armour, and can be improved again', () => {
+  const S = flat(); assert.match(Sim.research(S, 'laser'), /gold/); S.gold = 1000; assert.match(Sim.research(S, 'focus'), /first/); Sim.place(S, 'turret', 22, 19); const b = last(S), was = Sim.turretStats(S, b).dmg; Sim.place(S, 'fence', 22, 25); const hp = last(S).hp;
+  assert.equal(Sim.research(S, 'laser'), ''); assert.equal(S.gold, 860); assert(Sim.turretStats(S, b).dmg === was * 1.5); assert.match(Sim.research(S, 'laser'), /already/); assert.equal(Sim.research(S, 'focus'), ''); assert(Sim.techCost(S, 'focus') > 110); Sim.research(S, 'mesh'); assert.equal(last(S).hp, hp * 1.6);
+  S.timer = 1e9; S.e.push({ id: 9999, type: 'wader', x: 25, y: 19.5, hp: 500, max: 500, cd: 1, ox: 0, oy: 0, born: 0 }); run(S, 5); assert(!S.shots.some(p => p.dmg > 9)); assert(!S.e.length || S.e[0].hp < 460);
+});
+test('a hungry family stops mending and shooting', () => { const S = flat(), h = Sim.homeOf(S); S.food = 0; h.hp = 500; S.timer = 1e9; run(S, 10); assert.equal(h.hp, 500); S.food = 50; run(S, 10); assert(h.hp > 500); });
+test('waders cross rivers and reach the home on 60 maps, but never cross mountains', () => {
+  let wet = 0; for (let s = 1; s <= 60; s++) {
+    const S = Sim.create(s * 31); assert(!Sim.waveFor(S, 7).wader && Sim.waveFor(S, 8).wader); S.day = 7; S.timer = 0; Sim.step(S); S.q = []; Sim.step(S); assert.equal(S.day, 8); assert(S.wade); S.u = []; const h = Sim.homeOf(S); h.hp = 1e9; h.cd = 1e9; let crossed = false, hit = false;
+    S.timer = 0; Sim.step(S); S.q = S.q.filter(z => z.type === 'wader'); for (let i = 0; i < 2400 && !hit; i++) { Sim.step(S); for (const e of S.e) { const t = S.tiles[I(e.x | 0, e.y | 0)]; assert(t !== Sim.ROCK && t !== Sim.ORE, 'in the mountains'); if (t === Sim.WATER) crossed = true; } hit = h.hp < 1e9; } assert(hit, 'never arrived on map ' + s * 31); wet += crossed;
+  } console.log(`    crossed water on ${wet} of 60 maps`); assert(wet > 50);
+});
 test('the game only ends when the home falls, however many nights pass', () => {
-  const S = Sim.create(9); S.day = 60; S.timer = 0; Sim.step(S); const w = Object.values(Sim.waveFor(S)).reduce((a, b) => a + b); assert(w <= 172); while (S.phase === 'night') { S.q = []; S.e = []; Sim.step(S); } assert.equal(S.day, 61); assert.equal(S.over, null);
+  const S = Sim.create(9); S.day = 60; S.timer = 0; Sim.step(S); const w = Object.values(Sim.waveFor(S)).reduce((a, b) => a + b); assert(w <= 184) /* the crowd limit of 170, plus rounding and up to 12 waders */; while (S.phase === 'night') { S.q = []; S.e = []; Sim.step(S); } assert.equal(S.day, 61); assert.equal(S.over, null);
   S.b = S.b.filter(b => b.type === 'home'); S.u = []; S.timer = 0; run(S, 400); assert.equal(S.over, 'lost');
 });
 test('a saved game plays on exactly the same', () => { const a = Sim.create(77); run(a, 130); const b = Sim.load(Sim.save(a)); run(a, 20); run(b, 20); assert.equal(Sim.save(a), Sim.save(b)); });

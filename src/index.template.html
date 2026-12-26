@@ -19,33 +19,36 @@ button[disabled]{opacity:.5;cursor:default}
 kbd{font:700 12px/1 Saira,sans-serif;background:#0006;border-radius:3px;padding:2px 5px}
 [hidden]{display:none!important}
 .panel{position:fixed;background:var(--ink);border-radius:6px;box-shadow:0 6px 20px #0005}
-#top{top:0;left:0;right:0;border-radius:0;display:flex;align-items:center;gap:6px 18px;padding:6px 14px;flex-wrap:wrap}
+#top{top:0;left:0;right:0;border-radius:0;display:flex;align-items:center;gap:6px 14px;padding:6px 14px;flex-wrap:wrap}
 #res{display:flex;gap:4px 18px;flex-wrap:wrap;margin-right:auto}
 .r{display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}.r svg{width:22px;height:22px;flex:none}
 .r b{font-size:18px;font-weight:700}.r i{font-style:normal;font-size:13px;color:var(--dim)}.r.bad b,.r.bad i{color:#ff9a80}
 #clock{display:flex;align-items:center;gap:10px}#clock b{font-size:17px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
 #bar{width:110px;height:8px;border-radius:2px;background:#0006;overflow:hidden}#bar div{height:100%;background:var(--power)}.night #bar div{background:#ff5b3a}
 #ctl{display:flex;gap:4px}#ctl button{padding:6px 10px;min-width:40px}[aria-pressed=true]{background:var(--pale)!important;color:var(--ink);font-weight:700}
-#goals{top:64px;left:12px;width:248px;padding:10px 14px}
+#goals{top:calc(var(--top,52px) + 12px);left:12px;width:248px;padding:10px 14px}
 #goals h2,#wave h2,#info h2{font-size:16px;font-weight:700;margin:0 0 4px}
 #goals ul{list-style:none;margin:0;padding:0}#goals li{padding:3px 0 3px 24px;position:relative;line-height:1.25}
 #goals li:before{content:"";position:absolute;left:0;top:6px;width:14px;height:14px;border-radius:3px;box-shadow:inset 0 0 0 2px var(--dim)}
 #goals li.ok{color:var(--dim)}#goals li.ok:before{background:var(--ok);box-shadow:none}#goals li small{display:none;color:var(--dim);font-size:13px}#goals li.now small{display:block}
-#wave{top:64px;right:12px;width:226px;padding:10px 14px}
+#wave{top:calc(var(--top,52px) + 12px);right:12px;width:226px;padding:10px 14px}
 #wave p{margin:0 0 3px;line-height:1.3}#wave small{color:var(--dim);font-size:13px}#wave button{width:100%;margin-top:6px}
 #dock{left:50%;bottom:10px;transform:translateX(-50%);display:flex;gap:4px;padding:6px;max-width:calc(100vw - 16px);overflow-x:auto;scrollbar-width:none}
-#dock button{flex:none;width:82px;padding:4px 2px 6px;text-align:center;font-size:12.5px;line-height:1.1;position:relative;background:none}
+#dock button{flex:none;width:78px;padding:4px 2px 6px;text-align:center;font-size:12.5px;line-height:1.1;position:relative;background:none}
 #dock button:hover{background:var(--ink2)}#dock canvas{width:60px;height:48px;display:block;margin:0 auto 2px}#dock .poor canvas{filter:grayscale(1) opacity(.5)}
 #dock kbd{position:absolute;top:4px;left:4px;color:var(--pale)}#dock [aria-pressed=true] kbd,#army [aria-pressed=true] kbd{background:var(--ink);color:var(--pale)}
 #dock svg{width:34px;height:48px;display:block;margin:0 auto 2px}
 #info{left:12px;bottom:112px;width:290px;padding:12px 14px;max-height:calc(100vh - 330px);overflow:auto}
 #info p{margin:0 0 6px;line-height:1.3}#info .cost{color:var(--power);font-weight:700}#info .warn{color:#ff9a80;font-weight:700}
 #info .row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}#info .row button{flex:1 1 110px;line-height:1.15;padding:6px 8px}#info .row small{display:block;color:var(--power);font-size:13px}#info .row .main small{color:inherit}
+#trade{display:flex;align-items:center;gap:7px}#trade.hot{background:var(--orange);color:#1d1206;font-weight:700}
+#card.wide{width:min(860px,100%)}#sell{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;background:var(--ink2);border-radius:6px;padding:12px 14px;margin-bottom:14px}#card #sell p,#card #tech p{margin:0;font-size:15px;max-width:none}#sell p{flex:1 1 240px}#sell label{display:flex;gap:8px;align-items:center;cursor:pointer;min-height:40px}#sell input{width:18px;height:18px;accent-color:var(--orange)}
+#tech{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:2px 26px;margin-bottom:16px}#tech div{display:flex;gap:14px;align-items:center;padding:9px 0;border-bottom:1px solid var(--ink3)}#tech p{flex:1;line-height:1.3;color:var(--dim)}#tech b{display:block;color:var(--pale);font-size:16px}#tech button,#tech i{flex:none;width:104px;text-align:center;font-style:normal;font-weight:700}#tech i{color:var(--ok)}
 .hp{height:8px;border-radius:2px;background:#0006;margin:4px 0 8px;overflow:hidden}.hp div{height:100%;background:var(--ok)}
 #mini{right:12px;bottom:112px;padding:6px}#mini div{display:flex;gap:4px}#mini button{padding:4px 8px;font-size:14px;min-height:36px;white-space:nowrap}#turnL,#turnR{font-size:21px!important;line-height:1}
 #mini canvas{display:block;margin:6px auto 0;width:176px;height:92px;cursor:pointer}
 #army{left:50%;bottom:112px;transform:translateX(-50%);padding:5px}#army button{white-space:nowrap}
-#say{position:fixed;left:50%;top:72px;transform:translateX(-50%);display:grid;gap:6px;justify-items:center;pointer-events:none;width:min(460px,calc(100vw - 24px));z-index:3;text-align:center}
+#say{position:fixed;left:50%;top:calc(var(--top,52px) + 20px);transform:translateX(-50%);display:grid;gap:6px;justify-items:center;pointer-events:none;width:min(460px,calc(100vw - 24px));z-index:3;text-align:center}
 #say div{background:var(--pale);color:var(--ink);font-weight:700;border-radius:4px;padding:7px 14px;animation:pop .2s}#say .big{font:800 32px/1 "Saira Condensed",Impact,sans-serif;padding:10px 22px}#say .bad{background:var(--red);color:#fff}
 @keyframes pop{from{transform:translateY(-8px);opacity:0}}
 #veil{position:fixed;inset:0;display:grid;place-items:end start;overflow:auto;padding:24px clamp(20px,6vw,90px) clamp(24px,8vh,80px);z-index:5;background:linear-gradient(75deg,#121b20f2 0,#121b20b0 42%,#121b2000 75%)}
@@ -57,8 +60,9 @@ kbd{font:700 12px/1 Saira,sans-serif;background:#0006;border-radius:3px;padding:
 #card .row{display:flex;gap:8px;flex-wrap:wrap}#card .row button{padding:12px 20px;font-size:17px;min-height:48px}
 #card dl{display:grid;grid-template-columns:auto 1fr;gap:7px 16px;margin:14px 0}#card dt{font-weight:700;color:var(--power)}#card dd{margin:0}
 #card .sheet{background:var(--ink);border-radius:8px;padding:22px 24px}
-@media(max-width:1000px){#army{left:auto;right:12px;bottom:262px;transform:none}}
-@media(max-width:760px){#mini canvas,#goals li:not(.now),#wave small,.r i,#bar{display:none}#army{bottom:166px}#goals{width:180px}#wave{width:160px}#goals,#wave{top:104px;font-size:13px}#say{top:220px}#info{right:8px;left:8px;width:auto;bottom:108px;max-height:36vh}#info:not([hidden])~#mini,#info:not([hidden])~#army{display:none}#ctl button{min-width:34px;padding:4px 7px}}
+@media(max-width:1240px){.r i,#bar{display:none}}
+@media(max-width:1000px){#dock{justify-content:flex-start}#army{left:auto;right:12px;bottom:262px;transform:none}}
+@media(max-width:760px){#mini canvas,#goals li:not(.now),#wave small,.r i,#bar{display:none}#army{bottom:166px}#goals{width:180px}#wave{width:160px}#goals,#wave{font-size:13px}#say{top:calc(var(--top,92px) + 128px)}#info{right:8px;left:8px;width:auto;bottom:108px;max-height:36vh}#info:not([hidden])~#mini,#info:not([hidden])~#army{display:none}#ctl button{min-width:34px;padding:4px 7px}}
 @media(prefers-reduced-motion:reduce){#say div{animation:none}}
 </style>
 </head>
@@ -67,7 +71,7 @@ kbd{font:700 12px/1 Saira,sans-serif;background:#0006;border-radius:3px;padding:
 <div id="hud" hidden>
   <div class="panel" id="top"><div id="res"></div>
     <div id="clock"><b id="when"></b><div id="bar"><div></div></div></div>
-    <div id="ctl"><button id="s0" title="Pause (Space)" aria-label="Pause">❚❚</button><button id="s1" title="Normal speed" aria-label="Normal speed">1×</button><button id="s2" title="Double speed (F)" aria-label="Double speed">2×</button><button id="s4" title="Four times speed" aria-label="Four times speed">4×</button><button id="menu" title="Menu (Esc)">Menu</button></div>
+    <button id="trade" title="Sell food and buy tech (T)">Trade and tech <kbd>T</kbd></button><div id="ctl"><button id="s0" title="Pause (Space)" aria-label="Pause">❚❚</button><button id="s1" title="Normal speed" aria-label="Normal speed">1×</button><button id="s2" title="Double speed (F)" aria-label="Double speed">2×</button><button id="s4" title="Four times speed" aria-label="Four times speed">4×</button><button id="menu" title="Menu (Esc)">Menu</button></div>
   </div>
   <div class="panel" id="goals"><h2>First steps</h2><ul></ul></div>
   <div class="panel" id="wave"><h2></h2><div></div><button class="main" id="early"></button></div>

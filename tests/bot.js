@@ -1,4 +1,4 @@
-// Simulated players, to tune difficulty. Run: node tests/bot.js [idle|casual|steady|sharp]
+// Simulated players, to tune difficulty. Run: node tests/bot.js [idle|casual|steady|sharp] [minutes] [games]
 const Sim = require('../src/sim.js'), { N, B, C } = Sim;
 function player(S, style) {
   let think = 0; const count = t => S.b.filter(b => b.type === t).length, d = (x, y) => Math.hypot(x + .5 - C - 1, y + .5 - C - 1);
@@ -19,12 +19,14 @@ function player(S, style) {
     if (count('logger') < 1 + day / 4) return put('logger', (x, y) => Math.min(9, Sim.inReach(S, x, y, 2, Sim.TREE)) - d(x, y) * .7);
     if (count('turret') < style.turrets(day)) return put('turret', (x, y) => cells.flat().filter(([a, b]) => Math.hypot(a - x, b - y) < 4).length - d(x, y) * .8);
     if (style.drones && !count('bay')) return put('bay', (x, y) => -d(x, y));
+    if (S.phase === 'day') Sim.sellFood(S); for (const id of ['seeds', 'laser', 'blades', 'turbo', 'plates', 'focus']) if (!Sim.techDone(S, id)) { if (!Sim.research(S, id)) return; break; }
+    const farm = count('field') < 1 + day / 4 ? 'field' : day > 5 && count('greenhouse') < day / 6 ? 'greenhouse' : null; if (farm) return put(farm, (x, y) => -d(x, y));
     const bay = S.b.find(b => b.type === 'bay'); if (bay && S.u.length + bay.queue.length < 2 + day) return Sim.train(S, bay);
     const t = S.b.filter(b => Sim.upgradeCost(b)).sort((a, b) => a.level - b.level)[0]; if (t && S.metal > 120) Sim.upgrade(S, t);
   };
 }
 const styles = { idle: { act: false, slow: 2 }, casual: { act: true, slow: 6, turrets: d => 1 + d * .8 }, steady: { act: true, slow: 2, turrets: d => 1 + d, drones: true }, sharp: { act: true, slow: 1, turrets: d => 2 + d * 1.8, drones: true } };
 for (const s in styles) if (!process.argv[2] || process.argv[2] === s) {
-  const out = []; for (let i = 1; i <= 6; i++) { const S = Sim.create(i * 77), go = player(S, styles[s]); while (!S.over && S.t < 3600) { Sim.step(S); go(); } out.push(`night ${S.day} (${(S.t / 60).toFixed(0)}m, ${S.b.filter(b => b.type === 'turret').length} turrets, ${S.u.length} rovers, w${S.wood | 0} m${S.metal | 0} p${S.x.eco.draw}/${S.x.eco.power})`); }
+  const out = []; for (let i = 1; i <= (process.argv[4] || 6); i++) { const S = Sim.create(i * 77), go = player(S, styles[s]); while (!S.over && S.t < 60 * (process.argv[3] || 60)) { Sim.step(S); go(); } out.push(`night ${S.day} (${(S.t / 60).toFixed(0)}m, ${S.b.filter(b => b.type === 'turret').length} turrets, ${S.u.length} rovers, w${S.wood | 0} m${S.metal | 0} p${S.x.eco.draw}/${S.x.eco.power}, tech ${Object.entries(S.tech).map(([k, v]) => k + v).join(' ')})`); }
   console.log(s + '\n  ' + out.join('\n  '));
 }
